@@ -87,6 +87,21 @@ interface AssistantMessageView {
   content?: string | Array<{ type: string; text?: string }>;
 }
 
+/**
+ * Qwen-style tool calls come back as XML (`<tool_call><function=name>…</function>`). When
+ * the serving parser cannot match the call — the model invented a name like
+ * `mcp-playwright-browser_status` for the bus tool `browser-status` — the XML is left in the
+ * assistant text verbatim and the turn ends `stop`, so the run looks healthy while producing
+ * no report (Nov 15/16/18 cron runs forwarded raw XML to WhatsApp).
+ */
+const TOOL_CALL_XML_RE = /<tool_call>[\s\S]*?<\/tool_call>/g;
+
+/** Remove leaked tool-call XML. `leaked` is true when any block was dropped from the text. */
+function stripToolCallXml(text: string): { text: string; leaked: boolean } {
+  const stripped = text.replace(TOOL_CALL_XML_RE, '').trim();
+  return { text: stripped, leaked: stripped !== text.trim() };
+}
+
 // ── AgentService ─────────────────────────────────────────────────────────────
 
 export const BOOT_PRIORITY = 50; // core agent — registers agent.execute
@@ -826,7 +841,16 @@ export class AgentService implements Service {
           .join('\n');
       }
 
-      return error ? { content, error } : { content };
+      // A text-only tool call is not an answer: fail the run instead of delivering the XML.
+      // Prose alongside the XML is kept (stripped) so a real report still reaches the channel.
+      const { text, leaked } = stripToolCallXml(content);
+      if (leaked && !text) {
+        const fn = /<function=([^>\s]+)>/.exec(content)?.[1] ?? 'unknown tool';
+        error = error ?? `model emitted a tool call as text (${fn}) instead of executing it — run ended without a report`;
+        log.error(`${sessionKey ? `[${sessionKey}] ` : ''}leaked tool-call xml model=${session.model?.id} fn=${fn}`);
+      }
+
+      return error ? { content: text, error } : { content: text };
     }
 
     return { content: '' };
