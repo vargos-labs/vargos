@@ -41,6 +41,8 @@ export const BOOT_PRIORITY = 60; // cron scheduler — listeners last
 export class CronService implements Service {
   readonly name = 'cron';
   private jobs = new Map<string, { task: CronTask; job: CronJob }>();
+  /** id -> on-disk filename, so readable file names survive updates instead of being re-written as `<id>.md`. */
+  private filenames = new Map<string, string>();
   private ephemeralIds = new Set<string>();
   private activeTasks = new Set<string>();
   private beforeFireHooks = new Map<string, () => Promise<boolean>>();
@@ -323,6 +325,7 @@ export class CronService implements Service {
     try {
       const files = await fs.readdir(this.cronDir);
       const mdFiles = files.filter(f => f.endsWith('.md'));
+      const seenIds = new Set<string>();
 
       if (mdFiles.length === 0) {
         log.debug(`no tasks found in ${this.cronDir}`);
@@ -360,6 +363,12 @@ export class CronService implements Service {
             continue;
           }
 
+          if (seenIds.has(task.id)) {
+            log.warn(`${filename}: duplicate id ${task.id} — this file shadows the earlier one`);
+          }
+          seenIds.add(task.id);
+          this.filenames.set(task.id, filename);
+
           tasks.push(validation.data);
           log.debug(`loaded task: ${task.id}`);
 
@@ -382,6 +391,18 @@ export class CronService implements Service {
     return tasks;
   }
 
+  /**
+   * Filename for a task: the file it was loaded from, so readable names survive updates;
+   * new tasks get a readable slug of their name (id appended if that slug is already taken).
+   */
+  private filenameFor(task: CronTask): string {
+    const existing = this.filenames.get(task.id);
+    if (existing) return existing;
+    const slug = task.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || task.id;
+    const filename = `${slug}.md`;
+    return [...this.filenames.values()].includes(filename) ? `${slug}-${task.id}.md` : filename;
+  }
+
   private async writeTaskToDisk(task: CronTask): Promise<void> {
     if (!task?.id) {
       throw new Error('Cannot write task without id');
@@ -390,7 +411,8 @@ export class CronService implements Service {
     try {
       await fs.mkdir(this.cronDir, { recursive: true });
 
-      const filepath = path.join(this.cronDir, `${task.id}.md`);
+      const filename = this.filenameFor(task);
+      const filepath = path.join(this.cronDir, filename);
       const tmpPath = `${filepath}.tmp`;
 
       try {
@@ -400,7 +422,8 @@ export class CronService implements Service {
         }
         await fs.writeFile(tmpPath, content, 'utf-8');
         await fs.rename(tmpPath, filepath);
-        log.debug(`wrote task to disk: ${task.id}`);
+        this.filenames.set(task.id, filename);
+        log.debug(`wrote task to disk: ${task.id} (${filename})`);
       } catch (err) {
         try {
           await fs.unlink(tmpPath);
@@ -416,7 +439,8 @@ export class CronService implements Service {
   }
 
   private async deleteTaskFromDisk(taskId: string): Promise<void> {
-    const filepath = path.join(this.cronDir, `${taskId}.md`);
+    const filepath = path.join(this.cronDir, this.filenames.get(taskId) ?? `${taskId}.md`);
+    this.filenames.delete(taskId);
     try {
       await fs.unlink(filepath);
     } catch (err) {

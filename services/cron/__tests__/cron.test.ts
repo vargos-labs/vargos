@@ -115,6 +115,45 @@ describe('CronService — Markdown File CRUD', () => {
     expect(updated.items[0].task).toBe('Updated prompt');
   });
 
+  it('keeps a renamed file as the write target across updates and reloads', async () => {
+    await fs.writeFile(path.join(cronDir, 'toptal-eligible-jobs.md'),
+      `---\nid: cron-1794487483904-1azgf\nname: "Toptal Eligible Jobs Scan"\nschedule: "30 12 * * *"\nenabled: true\n---\n\nScan Toptal`);
+    await startService();
+
+    await update({ id: 'cron-1794487483904-1azgf', enabled: false });
+
+    expect(await fs.readdir(cronDir)).toEqual(['toptal-eligible-jobs.md']);
+
+    service.dispose();
+    bus.releaseService('cron');
+    await startService();
+    expect((await search()).items[0].enabled).toBe(false);
+    expect(await fs.readdir(cronDir)).toEqual(['toptal-eligible-jobs.md']);
+  });
+
+  it('names new tasks after their name, not the id', async () => {
+    await startService();
+    const added = await add({ name: 'Weekly BD Prospect', schedule: '0 8 * * 1', task: 'Find prospects' });
+
+    expect(await fs.readdir(cronDir)).toEqual(['weekly-bd-prospect.md']);
+    expect((await search()).items[0].id).toBe(added.id);
+  });
+
+  it('does not leave a stale shadow when a duplicate id is loaded', async () => {
+    await fs.writeFile(path.join(cronDir, 'a-task.md'),
+      `---\nid: dup-id\nname: "Dup Task"\nschedule: "0 9 * * *"\nenabled: true\n---\n\nPrompt`);
+    await fs.writeFile(path.join(cronDir, 'b-task.md'),
+      `---\nid: dup-id\nname: "Dup Task"\nschedule: "0 9 * * *"\nenabled: false\n---\n\nPrompt`);
+    await startService();
+
+    const items = (await search()).items;
+    expect(items).toHaveLength(1);
+    expect(items[0].enabled).toBe(false);
+
+    await update({ id: 'dup-id', enabled: true });
+    expect((await fs.readFile(path.join(cronDir, 'b-task.md'), 'utf-8')).indexOf('enabled: true')).toBeGreaterThan(-1);
+  });
+
   it('does not persist ephemeral tasks (heartbeat)', async () => {
     await fs.writeFile(path.join(cronDir, 'heartbeat.md'),
       `---\nid: heartbeat\nname: "Heartbeat"\nschedule: "*/30 * * * *"\nenabled: false\n---\n\nHeartbeat check`);
