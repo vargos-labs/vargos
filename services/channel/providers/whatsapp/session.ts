@@ -12,6 +12,7 @@ import makeWASocket, {
   type WASocket,
   type ConnectionState,
   type WAMessage,
+  type WAVersion,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import { promises as fs } from 'node:fs';
@@ -20,6 +21,36 @@ import type { WhatsAppSessionEvents } from './types.js';
 // libsignal-node session_record.js dumps Signal protocol state via console.info — silence it.
 console.info = () => { };
 
+const WA_WEB_SW_URL = 'https://web.whatsapp.com/sw.js';
+
+/**
+ * Resolve the WhatsApp Web client revision to advertise to Meta.
+ *
+ * WhatsApp rejects sockets advertising a stale client revision with a 405
+ * (client_too_old) close — including brand-new QR pairings, which then never
+ * emit a QR. Baileys ships a hard-pinned revision and its
+ * `fetchLatestBaileysVersion()` reads that same pinned constant back from the
+ * GitHub repo (it does not ask WhatsApp), so both go stale whenever Meta
+ * raises the minimum revision. Prefer the live revision served by
+ * web.whatsapp.com/sw.js, falling back to Baileys' constant on any failure.
+ */
+async function resolveWaWebVersion(): Promise<WAVersion> {
+  const { version } = await fetchLatestBaileysVersion();
+
+  try {
+    const res = await fetch(WA_WEB_SW_URL, { signal: AbortSignal.timeout(10_000) });
+    if (res.ok) {
+      const text = await res.text();
+      const match = text.match(/server_revision[^0-9]*(\d+)/);
+      if (match) return [version[0], version[1], Number(match[1])];
+    }
+  } catch {
+    // network or parse failure — fall through to Baileys' pinned constant
+  }
+
+  return version;
+}
+
 export async function createWhatsAppSocket(
   authDir: string,
   events: WhatsAppSessionEvents,
@@ -27,7 +58,7 @@ export async function createWhatsAppSocket(
   await fs.mkdir(authDir, { recursive: true });
 
   const { state, saveCreds } = await useMultiFileAuthState(authDir);
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await resolveWaWebVersion();
   const logger = pino({ level: 'silent' }) as pino.Logger;
 
   const sock = makeWASocket({
