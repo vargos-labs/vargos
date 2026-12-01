@@ -34,7 +34,11 @@ const WA_WEB_SW_URL = 'https://web.whatsapp.com/sw.js';
  * raises the minimum revision. Prefer the live revision served by
  * web.whatsapp.com/sw.js, falling back to Baileys' constant on any failure.
  */
+let cachedWaWebVersion: WAVersion | null = null;
+
 async function resolveWaWebVersion(): Promise<WAVersion> {
+  if (cachedWaWebVersion) return cachedWaWebVersion;
+
   const { version } = await fetchLatestBaileysVersion();
 
   try {
@@ -42,13 +46,14 @@ async function resolveWaWebVersion(): Promise<WAVersion> {
     if (res.ok) {
       const text = await res.text();
       const match = text.match(/server_revision[^0-9]*(\d+)/);
-      if (match) return [version[0], version[1], Number(match[1])];
+      if (match) cachedWaWebVersion = [version[0], version[1], Number(match[1])];
     }
   } catch {
     // network or parse failure — fall through to Baileys' pinned constant
   }
 
-  return version;
+  if (!cachedWaWebVersion) cachedWaWebVersion = version;
+  return cachedWaWebVersion;
 }
 
 export async function createWhatsAppSocket(

@@ -224,6 +224,11 @@ export class ChannelService implements Service {
   /** Fired by WhatsAppPairing once creds are on disk — bring the real adapter online. */
   private async repairAfterPairing(id: string): Promise<void> {
     try {
+      // The pairing socket closes itself as creds are saved, but the teardown is
+      // async. Give it a moment to detach so the adapter's fresh socket doesn't
+      // race it for the same session (a connection_replaced thrash).
+      await new Promise(res => setTimeout(res, 3000));
+
       if (this.adapters.has(id)) {
         await this.restart({ id });
       } else {
