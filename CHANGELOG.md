@@ -2,6 +2,11 @@
 
 All notable changes to Vargos will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+- Bundled skill templates trimmed to the cross-cutting three (`skill-creator`, `using-agent-skills`, `token-capture`); project-flavoured skills now live repo-local in `<cwd>/skills/`. Retired bundled skills are pruned from existing installs by migration `004-prune-bundled-skills`.
+
 ## [3.5.0] - 2026-11-17
 
 ### Added
