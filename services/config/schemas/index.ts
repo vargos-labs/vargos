@@ -38,8 +38,9 @@ export {
   PackageSourceSchema,
   PiAgentSettingsSchema,
   AgentConfigSchema,
+  VoiceSettingsSchema,
 } from './agent.js';
-export type { PiAgentSettings, AgentConfig } from './agent.js';
+export type { PiAgentSettings, AgentConfig, VoiceSettings } from './agent.js';
 
 // Features
 export { LinkExpandConfigSchema } from './features.js';
@@ -56,3 +57,6 @@ export type { StorageConfig } from './storage.js';
 // Memory
 export { MemoryConfigSchema, resolveMemoryConfig } from './memory.js';
 export type { MemoryConfig } from './memory.js';
+
+export { VoiceRuntimeSchema } from './voice.js';
+export type { VoiceRuntimeConfig } from './voice.js';

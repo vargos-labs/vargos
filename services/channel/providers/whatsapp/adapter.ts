@@ -72,6 +72,14 @@ export class WhatsAppAdapter extends BaseChannelAdapter<WhatsAppInboundMessage> 
 
           if (reason === 'logged_out') return this.requireRepair('Another device removed this session.');
           if (reason === 'forbidden') return this.requireRepair('Account may be banned or credentials revoked.');
+          if (reason === 'connection_replaced') {
+            // Another socket/device took over this session. Reconnecting immediately
+            // only re-fights it (a connection_replaced loop). Stop; the pairing flow
+            // (or an explicit restart) brings the adapter back deliberately.
+            this.status = 'error';
+            this.log.warn(`session replaced by another device — stopped (restart or re-pair to reconnect)`);
+            return;
+          }
 
           this.status = 'disconnected';
           this.scheduleReconnect();

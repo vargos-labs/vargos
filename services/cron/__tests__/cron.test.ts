@@ -1,3 +1,4 @@
+import { AgentExecuteSchema } from '../../config/schemas/agent.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -37,6 +38,18 @@ describe('CronService — Markdown File CRUD', () => {
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
+  it('preserves shared agent overrides through disk reload and execution', async () => {
+    await startService();
+    const options = { model: 'test:model', reasoningEffort: 'low' as const, allowedTools: ['memory.*'], skills: ['research'] };
+    const task = await add({ name: 'Overrides', schedule: '0 9 * * *', task: 'Research', ...options }) as { id: string };
+    service.dispose();
+    bus.releaseService('cron');
+    let executed: unknown;
+    bus.register('agent.execute', { description: 'test', schema: AgentExecuteSchema }, async params => { executed = params; return { response: '' }; });
+    await startService();
+    await bus.call('cron.run', { id: task.id });
+    expect(executed).toMatchObject(options);
+  });
   it('loads empty task list when no files exist', async () => {
     await startService();
     expect((await search()).items).toHaveLength(0);
@@ -100,6 +113,45 @@ describe('CronService — Markdown File CRUD', () => {
     const updated = await search();
     expect(updated.items[0].name).toBe('Updated Name');
     expect(updated.items[0].task).toBe('Updated prompt');
+  });
+
+  it('keeps a renamed file as the write target across updates and reloads', async () => {
+    await fs.writeFile(path.join(cronDir, 'toptal-eligible-jobs.md'),
+      `---\nid: cron-1794487483904-1azgf\nname: "Toptal Eligible Jobs Scan"\nschedule: "30 12 * * *"\nenabled: true\n---\n\nScan Toptal`);
+    await startService();
+
+    await update({ id: 'cron-1794487483904-1azgf', enabled: false });
+
+    expect(await fs.readdir(cronDir)).toEqual(['toptal-eligible-jobs.md']);
+
+    service.dispose();
+    bus.releaseService('cron');
+    await startService();
+    expect((await search()).items[0].enabled).toBe(false);
+    expect(await fs.readdir(cronDir)).toEqual(['toptal-eligible-jobs.md']);
+  });
+
+  it('names new tasks after their name, not the id', async () => {
+    await startService();
+    const added = await add({ name: 'Weekly BD Prospect', schedule: '0 8 * * 1', task: 'Find prospects' });
+
+    expect(await fs.readdir(cronDir)).toEqual(['weekly-bd-prospect.md']);
+    expect((await search()).items[0].id).toBe(added.id);
+  });
+
+  it('does not leave a stale shadow when a duplicate id is loaded', async () => {
+    await fs.writeFile(path.join(cronDir, 'a-task.md'),
+      `---\nid: dup-id\nname: "Dup Task"\nschedule: "0 9 * * *"\nenabled: true\n---\n\nPrompt`);
+    await fs.writeFile(path.join(cronDir, 'b-task.md'),
+      `---\nid: dup-id\nname: "Dup Task"\nschedule: "0 9 * * *"\nenabled: false\n---\n\nPrompt`);
+    await startService();
+
+    const items = (await search()).items;
+    expect(items).toHaveLength(1);
+    expect(items[0].enabled).toBe(false);
+
+    await update({ id: 'dup-id', enabled: true });
+    expect((await fs.readFile(path.join(cronDir, 'b-task.md'), 'utf-8')).indexOf('enabled: true')).toBeGreaterThan(-1);
   });
 
   it('does not persist ephemeral tasks (heartbeat)', async () => {

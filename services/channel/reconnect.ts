@@ -17,8 +17,11 @@ export class Reconnector {
   private maxAttempts: number;
 
   constructor(config: ReconnectConfig = {}) {
-    this.baseMs = config.baseMs ?? 2000;
-    this.maxMs = config.maxMs ?? 60_000;
+    // Gentle defaults: start at 5s and grow to 5min. Rapid retries against a
+    // flapping WhatsApp connection only deepen 503/rate-limit trouble, so back
+    // off hard and stop after a bounded number of attempts.
+    this.baseMs = config.baseMs ?? 5000;
+    this.maxMs = config.maxMs ?? 300_000;
     this.maxAttempts = config.maxAttempts ?? 10;
   }
 

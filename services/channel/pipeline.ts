@@ -5,6 +5,7 @@
  * lifecycle, and reply delivery when the agent finishes.
  */
 
+import { AgentOptionsSchema } from '../config/schemas/agent.js';
 import type { Bus } from '../../core/types.js';
 import type { AppConfig } from '../../services/config/index.js';
 import type { NormalizedInboundMessage, ChannelAdapter } from './types.js';
@@ -17,6 +18,12 @@ import { StatusReactionController } from './status-reactions.js';
 
 const log = createLogger('channels-pipeline');
 const TOOL_ARGS_PREVIEW_CHARS = 160;
+
+/**
+ * Sent when a run completed but produced no text. Silence here reads as "the reply never
+ * arrived", which is what made truncated runs look like broken channels.
+ */
+const NO_TEXT_REPLY_NOTICE = 'Run finished without any reply text — the token cap was likely hit while it was still reasoning. Send it again, or lower the reasoning effort.';
 
 export type AgentToolPayload =
   | { sessionKey: string; toolName: string; phase: 'start'; args: unknown }
@@ -74,7 +81,8 @@ export class InboundMessagePipeline {
       log.debug(`no channel entry for: ${target.channel}`);
       return;
     }
-    const { allowFrom, cwd, model } = channelEntry;
+    const { allowFrom, cwd } = channelEntry;
+    const agentOptions = AgentOptionsSchema.parse(channelEntry);
 
     const execute = shouldExecute(allowFrom, message.fromUserId, message.chatType, message.isMentioned);
     if (!execute && channelEntry.sentryMode !== true) return;
@@ -96,7 +104,7 @@ export class InboundMessagePipeline {
     // (its agent.execute can settle early under steering while the real run continues).
     if (this.sessions.has(sessionKey)) {
       log.info(`← ${sessionKey} (steer) "${content.slice(0, 80)}"`);
-      this.bus.call('agent.execute', { sessionKey, task: content, ...(cwd && { cwd }), ...(model && { model }) })
+      this.bus.call('agent.execute', { sessionKey, task: content, ...(cwd && { cwd }), ...agentOptions })
         .catch(err => log.error(`steered agent.execute failed: ${toMessage(err)}`));
       return;
     }
@@ -117,7 +125,7 @@ export class InboundMessagePipeline {
       sessionKey,
       task: content,
       ...(cwd && { cwd }),
-      ...(model && { model }),
+      ...agentOptions,
     }).catch(err => {
       if (session.completed) return;
       const errorMsg = toMessage(err);
@@ -171,13 +179,19 @@ export class InboundMessagePipeline {
     this.sessions.delete(payload.sessionKey);
 
     const sessionKey = payload.sessionKey;
-    const text = payload.success ? (payload.response ?? '') : `Error: ${payload.error || 'Unknown error'}`;
+    const response = payload.success ? (payload.response ?? '').trim() : '';
+    // An empty response is never "nothing to say" — it means the run was truncated or produced no
+    // text, and silence is indistinguishable from a dropped reply. Always send something.
+    const text = payload.success
+      ? (response || NO_TEXT_REPLY_NOTICE)
+      : `Error: ${payload.error || 'Unknown error'}`;
+
+    if (payload.success && !response) {
+      log.warn(`→ ${sessionKey} ✓ (0 chars) empty response — notifying the chat instead of staying silent`);
+    }
     log.info(`→ ${sessionKey} ${payload.success ? '✓' : '✗'} (${text.length} chars)`);
 
-    const shouldSend = !payload.success || !!payload.response;
-
     this.finalize(session, sessionKey, payload.success).finally(() => {
-      if (!shouldSend) return;
       this.bus.call<{ sent: boolean }>('channel.send', { sessionKey, text })
         .then(({ sent }) => log.debug(`→ ${sessionKey} sent=${sent}`))
         .catch(err => log.error(`failed to send reply: ${toMessage(err)}`));

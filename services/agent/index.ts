@@ -9,9 +9,11 @@
  */
 
 import { z } from 'zod';
+import type { AgentProfile } from '../../lib/agent-profile.js';
 import path from 'node:path';
 import type { Bus, Service, Json } from '../../core/types.js';
 import type { AppConfig } from '../../services/config/index.js';
+import { AgentExecuteSchema, type AgentExecuteParams, type AgentOptions } from '../config/schemas/agent.js';
 import { createLogger } from '../../lib/logger.js';
 import { withTimeout } from '../../lib/util.js';
 import { interpolatePrompt } from './prompt-interpolate.js';
@@ -37,6 +39,7 @@ import {
 
 /** A resolved Pi SDK model (the type carried by `AgentSession.model`). */
 type ResolvedModel = NonNullable<AgentSession['model']>;
+
 
 // PiAgent event types for type-safe event mapping
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent';
@@ -84,6 +87,52 @@ interface AssistantMessageView {
   content?: string | Array<{ type: string; text?: string }>;
 }
 
+/** The text blocks of a message, joined. Tool results and thinking blocks are not text. */
+function assistantTextOf(msg: AssistantMessageView): string {
+  if (typeof msg.content === 'string') return msg.content;
+  if (!Array.isArray(msg.content)) return '';
+  return msg.content
+    .filter(block => block.type === 'text')
+    .map(block => block.text || '')
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * The most recent text-bearing assistant message before `fromIndex`, bounded by the user message
+ * that opened the current turn — anything older belongs to a previous answer, not this run. Used
+ * to rescue a report from a run whose final message was truncated to thinking only.
+ */
+function earlierTurnText(messages: AssistantMessageView[], fromIndex: number): string | undefined {
+  let turnStart = 0;
+  for (let i = fromIndex - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user') { turnStart = i + 1; break; }
+  }
+
+  for (let i = fromIndex - 1; i >= turnStart; i--) {
+    const msg = messages[i];
+    if (msg?.role !== 'assistant') continue;
+    const text = stripToolCallXml(assistantTextOf(msg)).text.trim();
+    if (text) return text;
+  }
+  return undefined;
+}
+
+/**
+ * Qwen-style tool calls come back as XML (`<tool_call><function=name>…</function>`). When
+ * the serving parser cannot match the call — the model invented a name like
+ * `mcp-playwright-browser_status` for the bus tool `browser-status` — the XML is left in the
+ * assistant text verbatim and the turn ends `stop`, so the run looks healthy while producing
+ * no report (Nov 15/16/18 cron runs forwarded raw XML to WhatsApp).
+ */
+const TOOL_CALL_XML_RE = /<tool_call>[\s\S]*?<\/tool_call>/g;
+
+/** Remove leaked tool-call XML. `leaked` is true when any block was dropped from the text. */
+function stripToolCallXml(text: string): { text: string; leaked: boolean } {
+  const stripped = text.replace(TOOL_CALL_XML_RE, '').trim();
+  return { text: stripped, leaked: stripped !== text.trim() };
+}
+
 // ── AgentService ─────────────────────────────────────────────────────────────
 
 export const BOOT_PRIORITY = 50; // core agent — registers agent.execute
@@ -91,6 +140,7 @@ export class AgentService implements Service {
   readonly name = 'agent';
   protected bus!: Bus;
   protected config!: AppConfig;
+  private resourceOptions = new WeakMap<AgentSession, Pick<AgentOptions, 'allowedTools' | 'skills'>>();
   protected sessions = new Map<string, AgentSession>();
   /** sessionKey → epoch ms when the session entered the cache (for agent.status). */
   protected sessionMeta = new Map<string, number>();
@@ -140,14 +190,10 @@ export class AgentService implements Service {
 
   private registerMethods(bus: Bus): void {
     bus.register('agent.execute', {
-      description: 'Executes a task with the agent, optionally delegating to a subagent.',
+      description: 'Delegate a task or ask a question to the Vargos agent. It can reason, run configured skills, use tools and connected MCP servers, and work in the specified directory. Returns the final answer; MCP callers can request progress updates while it works.',
       // passthrough keeps `sessionKey` (auto-injected by the tool wrapper, supplied by
       // direct callers) alive through validation without advertising it as a tool param.
-      schema: z.object({
-        task: z.string().describe('The task to execute.'),
-        cwd: z.string().optional().describe('Working directory for the agent — defaults to workspace dir.'),
-        model: z.string().optional().describe('Optional model override as "provider:modelId" (e.g. "anthropic:claude-opus-4"). Omit to use the agent default.'),
-      }).passthrough(),
+      schema: AgentExecuteSchema,
       cli: { positional: ['task'] },
     }, (p) => this.execute(p));
 
@@ -156,6 +202,30 @@ export class AgentService implements Service {
       schema: z.object({ sessionKey: z.string(), content: z.string() }),
       internal: true,
     }, (p) => this.appendMessage(p));
+
+    bus.register('agent.profile', {
+      description: 'Resolve shared agent instructions, skills, and bus tool definitions for a runtime and optional persona.',
+      internal: true,
+      schema: z.object({
+        sessionKey: z.string().min(1),
+        persona: z.string().regex(/^[a-zA-Z0-9_-]+$/).optional(),
+      }),
+    }, async (p): Promise<AgentProfile> => {
+      const persona = p.persona ? await loadChannelPersona(p.persona) : await this.loadPersonaIfChannel(p.sessionKey);
+      const tools = await this.getCustomTools(p.sessionKey, persona?.meta.allowedTools);
+      const systemPrompt = await this.getSystemPrompt(p.sessionKey, persona?.body);
+      const resources = await this.createResourceLoader(systemPrompt, undefined, p.sessionKey, persona?.meta.skills);
+      const voice = p.persona === 'voice' ? this.config.agent?.voice : undefined;
+      const model = voice ? this.modelRegistry.find(voice.provider, voice.model) : undefined;
+      return {
+        options: { allowedTools: persona?.meta.allowedTools, skills: persona?.meta.skills },
+        ...(model ? { model: { id: model.id, provider: model.provider, contextWindow: model.contextWindow } } : {}),
+        systemPrompt: [resources.getSystemPrompt(), ...resources.getAppendSystemPrompt()].filter(Boolean).join('\n\n'),
+        tools: tools.map(tool => ({ name: tool.name, method: tool.label, description: tool.description, parameters: tool.parameters })),
+        skills: resources.getSkills().skills.filter(skill => !skill.disableModelInvocation)
+          .map(({ name, description, filePath }) => ({ name, description, filePath })),
+      };
+    });
 
     bus.register('agent.status', {
       description: 'Return the agent session inventory (state, parent links, model). Pass sessionKey to scope to one session and its subagents.',
@@ -210,7 +280,7 @@ export class AgentService implements Service {
    * the agent calls this as a tool; direct callers (channels, cron, webhooks, RPC)
    * supply it. It survives validation via the schema's .passthrough().
    */
-  private async execute(params: { sessionKey?: string; task: string; cwd?: string; model?: string }): Promise<{ response: string }> {
+  private async execute(params: AgentExecuteParams): Promise<{ response: string }> {
     // Channels/cron/webhooks and the agent-tool wrapper always supply a sessionKey; a bare
     // `vargos agent execute "<task>"` does not, so default to a shared ad-hoc CLI session.
     const sessionKey = params.sessionKey || 'cli:adhoc';
@@ -227,7 +297,8 @@ export class AgentService implements Service {
 
     const task = interpolatePrompt(params.task, { SESSION_KEY: sessionKey }).trim();
 
-    const session = await this.getOrCreateSession(sessionKey, { cwd: params.cwd, model });
+    const session = await this.getOrCreateSession(sessionKey, { ...params, model });
+    if (params.reasoningEffort !== undefined) session.setThinkingLevel(params.reasoningEffort, { persist: false });
 
     const timeoutMs = this.config.agent?.executionTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS;
 
@@ -322,16 +393,22 @@ export class AgentService implements Service {
    * Uses SessionManager.continueRecent() to load the latest session file,
    * preserving conversation history across restarts.
    */
-  protected async getOrCreateSession(sessionKey: string, options?: { cwd?: string; model?: string }, rotating = false): Promise<AgentSession> {
+  protected async getOrCreateSession(sessionKey: string, options?: AgentOptions & { cwd?: string }, rotating = false): Promise<AgentSession> {
     if (!rotating) await this.rotateSessionIfNeeded(sessionKey);
     const cached = rotating ? undefined : this.sessions.get(sessionKey);
     if (cached) {
+      const previous = this.resourceOptions.get(cached);
+      for (const key of ['allowedTools', 'skills'] as const) {
+        if (options?.[key]?.length && JSON.stringify([...new Set(options[key])].sort()) !== JSON.stringify([...new Set(previous?.[key])].sort())) {
+          throw new Error(`Changing ${key} requires a new agent session.`);
+        }
+      }
       await this.applyModelOverride(cached, sessionKey, options?.model);
       return cached;
     }
 
     const paths = getDataPaths();
-    const effectiveCwd = options?.cwd ?? paths.dataDir;
+    const effectiveCwd = options?.cwd ?? paths.workspaceDir;
 
     const sessionDir = path.join(paths.sessionsDir, sessionKey.replace(/:/g, path.sep));
     // Use continueRecent to find and load the latest session file (preserves history).
@@ -354,14 +431,14 @@ export class AgentService implements Service {
     await fs.mkdir(this.agentDir, { recursive: true });
 
     const persona = await this.loadPersonaIfChannel(sessionKey);
-    const customTools = await this.getCustomTools(sessionKey, persona?.meta.allowedTools);
+    const customTools = await this.getCustomTools(sessionKey, persona?.meta.allowedTools, options?.allowedTools);
     const rawSystemPrompt = await this.getSystemPrompt(sessionKey, persona?.body);
-    const resourceLoader = await this.createResourceLoader(rawSystemPrompt, effectiveCwd, sessionKey);
+    const resourceLoader = await this.createResourceLoader(rawSystemPrompt, effectiveCwd, sessionKey, persona?.meta.skills, options?.skills);
 
     log.debug(`[${sessionKey}] session created tools=${customTools.length} promptChars=${rawSystemPrompt?.length ?? 0}`);
 
     // Apply the per-call/channel model override at creation time, when provided and known.
-    const model = this.resolveModel(options?.model);
+    const model = this.resolveModel(options?.model || persona?.meta.model);
 
     const { session } = await this.createPiSession({
       cwd: effectiveCwd,
@@ -373,6 +450,10 @@ export class AgentService implements Service {
       resourceLoader,
       ...(model && { model }),
     });
+
+    this.resourceOptions.set(session, { allowedTools: options?.allowedTools, skills: options?.skills });
+    const reasoning = persona?.meta.reasoningEffort;
+    if (reasoning !== undefined) session.setThinkingLevel(reasoning, { persist: false });
 
     if (process.env.LOG_LEVEL === 'debug') {
       const debugDir = path.join(sessionDir, '.debug');
@@ -423,6 +504,7 @@ export class AgentService implements Service {
         await fs.mkdir(path.dirname(archive), { recursive: true });
         await fs.copyFile(file, archive);
         fresh = await this.getOrCreateSession(sessionKey, {
+          ...this.resourceOptions.get(old),
           cwd: old.sessionManager.getCwd(), model: `${old.model.provider}:${old.model.id}`,
         }, true);
         fresh.sessionManager.appendMessage({ role: 'user', content: handoff, timestamp: Date.now() });
@@ -495,6 +577,7 @@ export class AgentService implements Service {
    */
   protected subscribeToSessionEvents(session: AgentSession, sessionKey: string): void {
     session.subscribe((event: AgentSessionEvent) => {
+      this.bus.emit('agent.onProgress', { ...event, sessionKey });
       // Switching on event.type directly lets TypeScript narrow the union per-case,
       // so each branch can access typed fields without casting.
       switch (event.type) {
@@ -630,7 +713,7 @@ export class AgentService implements Service {
    * Create ResourceLoader. PiAgent's DefaultResourceLoader handles skills, themes, and
    * prompt templates. We override systemPrompt with our Vargos bootstrap files.
    */
-  protected async createResourceLoader(systemPromptOverride?: string, cwd?: string, sessionKey?: string): Promise<DefaultResourceLoader> {
+  protected async createResourceLoader(systemPromptOverride?: string, cwd?: string, sessionKey?: string, ...skillPatterns: (string[] | undefined)[]): Promise<DefaultResourceLoader> {
     const paths = getDataPaths();
     const effectiveCwd = cwd ?? paths.workspaceDir;
     // Only workspace + cwd here — Pi SDK already auto-loads <agentDir>/skills and <cwd>/.pi/skills.
@@ -644,12 +727,15 @@ export class AgentService implements Service {
       noExtensions: true,
       additionalSkillPaths: skillPaths,
       noSkills: false,
+      ...(skillPatterns.some(patterns => patterns?.length) && { skillsOverride: (base: ReturnType<DefaultResourceLoader['getSkills']>) => ({
+        ...base, skills: base.skills.filter(skill => skillPatterns.every(patterns => !patterns?.length || patterns.some(pattern => matchesGlob(pattern, skill.name)))),
+      }) }),
       ...(systemPromptOverride && { systemPrompt: systemPromptOverride }),
     });
 
     await resourceLoader.reload();
-    const { skills } = resourceLoader.getSkills();
-    log.debug(`${sessionKey ? `[${sessionKey}] ` : ''}resource loader ready skills=${skills.length}`);
+    const { skills: loadedSkills } = resourceLoader.getSkills();
+    log.debug(`${sessionKey ? `[${sessionKey}] ` : ''}resource loader ready skills=${loadedSkills.length}`);
     return resourceLoader;
   }
 
@@ -733,13 +819,12 @@ export class AgentService implements Service {
    * (from a channel persona), filter the tool list down to names matching at least
    * one glob pattern. Empty/undefined patterns = all tools allowed.
    */
-  protected async getCustomTools(sessionKey: string, allowedPatterns?: string[]): Promise<ToolDefinition[]> {
+  protected async getCustomTools(sessionKey: string, ...allowedPatterns: (string[] | undefined)[]): Promise<ToolDefinition[]> {
     const tools = createCustomTools(sessionKey, this.bus);
-    if (!allowedPatterns?.length) return tools;
     // Match on `label` (original event name with dots, e.g. "memory.search")
     // rather than `name` (sanitized with dashes, e.g. "memory-search"),
     // so that frontmatter patterns like "memory.*" work as expected.
-    return tools.filter(t => allowedPatterns.some(p => matchesGlob(p, t.label)));
+    return tools.filter(t => allowedPatterns.every(patterns => !patterns?.length || patterns.some(p => matchesGlob(p, t.label))));
   }
 
   /**
@@ -776,18 +861,34 @@ export class AgentService implements Service {
         });
       }
 
-      let content = '';
-      if (typeof msg.content === 'string') {
-        content = msg.content;
-      } else if (Array.isArray(msg.content)) {
-        content = msg.content
-          .filter(block => block.type === 'text')
-          .map(block => block.text || '')
-          .filter(Boolean)
-          .join('\n');
+      const content = assistantTextOf(msg);
+
+      // A text-only tool call is not an answer: fail the run instead of delivering the XML.
+      // Prose alongside the XML is kept (stripped) so a real report still reaches the channel.
+      const { text, leaked } = stripToolCallXml(content);
+      if (leaked && !text) {
+        const fn = /<function=([^>\s]+)>/.exec(content)?.[1] ?? 'unknown tool';
+        error = error ?? `model emitted a tool call as text (${fn}) instead of executing it — run ended without a report`;
+        log.error(`${sessionKey ? `[${sessionKey}] ` : ''}leaked tool-call xml model=${session.model?.id} fn=${fn}`);
       }
 
-      return error ? { content, error } : { content };
+      // A `length` stop with no text is a truncated run, not an answer: the model spent the whole
+      // output budget on reasoning and never wrote a report. WhatsApp Dec 15 hit this seven turns
+      // running — every reply was an empty string, so the chat saw a ✓ reaction and silence.
+      // Recover the last text this turn did produce; fail outright when the turn produced none, so
+      // a truncated run is never silent. A length stop that did keep text is a real (partial)
+      // answer and is returned untouched.
+      if (!error && msg.stopReason === 'length' && !text) {
+        const recovered = earlierTurnText(messages, i);
+        if (recovered) {
+          log.warn(`${sessionKey ? `[${sessionKey}] ` : ''}length stop with no text; recovered this turn's earlier report model=${session.model?.id}`);
+          return { content: recovered };
+        }
+        error = 'run hit the output token cap while still reasoning — no report was produced';
+        log.error(`${sessionKey ? `[${sessionKey}] ` : ''}length stop with no text model=${session.model?.id}`);
+      }
+
+      return error ? { content: text, error } : { content: text };
     }
 
     return { content: '' };
