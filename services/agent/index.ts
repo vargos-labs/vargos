@@ -87,6 +87,37 @@ interface AssistantMessageView {
   content?: string | Array<{ type: string; text?: string }>;
 }
 
+/** The text blocks of a message, joined. Tool results and thinking blocks are not text. */
+function assistantTextOf(msg: AssistantMessageView): string {
+  if (typeof msg.content === 'string') return msg.content;
+  if (!Array.isArray(msg.content)) return '';
+  return msg.content
+    .filter(block => block.type === 'text')
+    .map(block => block.text || '')
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * The most recent text-bearing assistant message before `fromIndex`, bounded by the user message
+ * that opened the current turn — anything older belongs to a previous answer, not this run. Used
+ * to rescue a report from a run whose final message was truncated to thinking only.
+ */
+function earlierTurnText(messages: AssistantMessageView[], fromIndex: number): string | undefined {
+  let turnStart = 0;
+  for (let i = fromIndex - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user') { turnStart = i + 1; break; }
+  }
+
+  for (let i = fromIndex - 1; i >= turnStart; i--) {
+    const msg = messages[i];
+    if (msg?.role !== 'assistant') continue;
+    const text = stripToolCallXml(assistantTextOf(msg)).text.trim();
+    if (text) return text;
+  }
+  return undefined;
+}
+
 /**
  * Qwen-style tool calls come back as XML (`<tool_call><function=name>…</function>`). When
  * the serving parser cannot match the call — the model invented a name like
@@ -830,16 +861,7 @@ export class AgentService implements Service {
         });
       }
 
-      let content = '';
-      if (typeof msg.content === 'string') {
-        content = msg.content;
-      } else if (Array.isArray(msg.content)) {
-        content = msg.content
-          .filter(block => block.type === 'text')
-          .map(block => block.text || '')
-          .filter(Boolean)
-          .join('\n');
-      }
+      const content = assistantTextOf(msg);
 
       // A text-only tool call is not an answer: fail the run instead of delivering the XML.
       // Prose alongside the XML is kept (stripped) so a real report still reaches the channel.
@@ -848,6 +870,22 @@ export class AgentService implements Service {
         const fn = /<function=([^>\s]+)>/.exec(content)?.[1] ?? 'unknown tool';
         error = error ?? `model emitted a tool call as text (${fn}) instead of executing it — run ended without a report`;
         log.error(`${sessionKey ? `[${sessionKey}] ` : ''}leaked tool-call xml model=${session.model?.id} fn=${fn}`);
+      }
+
+      // A `length` stop with no text is a truncated run, not an answer: the model spent the whole
+      // output budget on reasoning and never wrote a report. WhatsApp Dec 15 hit this seven turns
+      // running — every reply was an empty string, so the chat saw a ✓ reaction and silence.
+      // Recover the last text this turn did produce; fail outright when the turn produced none, so
+      // a truncated run is never silent. A length stop that did keep text is a real (partial)
+      // answer and is returned untouched.
+      if (!error && msg.stopReason === 'length' && !text) {
+        const recovered = earlierTurnText(messages, i);
+        if (recovered) {
+          log.warn(`${sessionKey ? `[${sessionKey}] ` : ''}length stop with no text; recovered this turn's earlier report model=${session.model?.id}`);
+          return { content: recovered };
+        }
+        error = 'run hit the output token cap while still reasoning — no report was produced';
+        log.error(`${sessionKey ? `[${sessionKey}] ` : ''}length stop with no text model=${session.model?.id}`);
       }
 
       return error ? { content: text, error } : { content: text };
