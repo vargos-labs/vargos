@@ -2,6 +2,11 @@
 
 Planned features for Vargos. For shipped features, see [FEATURES.md](../FEATURES.md).
 
+## Fix queue
+
+- [ ] **Parked: V2 voice connection failure (2026-11-20).** Managed speech backend on `127.0.0.1:8765` returns HTTP 200; browser voice connects through the daemon WebSocket on `:9004`, whose local handshake times out. Recheck voice after the daemon stall below is resolved. Do not start the standalone voice demo as a workaround.
+- [ ] **Investigating: daemon stalls and WhatsApp stops replying (2026-11-20).** PID `1718598` remains in `D` state at `folio_wait_bit_common`; last journal activity is 19:44:28 AEDT during a Playwright click. `:9004` times out while the separate Next process on `:9003` returns HTTP 200. Data directory `~/.vargos` links to `/mnt/shared/choz-vault/DotVargos/vargos-110`, on hard-mounted NFS `192.168.88.101:/mnt/HDD16TB/Shared`. I/O pressure is elevated, with ample available RAM and local disk space. Candidate blocking paths include Pi SDK synchronous session persistence and Node recursive data-directory watching; the exact blocked syscall/stack is not accessible to the current user. Follow-up: main-thread wait also observed as `rpc_wait_bit_killable`, confirming an RPC wait consistent with the NFS data path. The NFS TCP connection is established; independent session-directory/file reads succeed. The latest WhatsApp session ends at assistant tool-call entry `2026-11-20T08:44:28.170Z`, with no result for the click. Node v24 recursive-watch internals invoke `statSync` on events and `readdirSync` during directory scans; Pi SDK `_persist` invokes `appendFileSync`. These are verified blocking paths, not a proven identification of the stuck call. Reading `/proc/1718598/stack` and `/proc/1718598/syscall` is denied; noninteractive sudo requires a password. Capture that evidence before deleting code or calling this a confirmed regression. No service restart or application-code deletion performed.
+
 ## Voice integration
 
 Inbound and outbound voice support.
@@ -9,6 +14,7 @@ Inbound and outbound voice support.
 - Twilio phone channel adapter
 - STT/TTS bridge (LocalAI or hosted)
 - Transparent transcription of WhatsApp/Telegram voice notes
+- Optional caller-only listening: explicit per-call speaker enrollment, speaker verification before transcription and interruption, and overlap/latency testing. Reuse the speech backend's diarization where applicable; do not assume the first detected speaker is the caller.
 - Optional voice replies
 - `phone_call(to, instructions, persona?)` tool — initiates Twilio call, spawns a subagent session for autonomous voice conversation, returns transcript
 - Hospitality / concierge persona pack for caller-ID-driven sessions

@@ -96,6 +96,7 @@ export function useVoiceConversation(
     messages,
     activities,
     start,
+    submitText: (text: string) => client.current?.submitText(text) ?? Promise.reject(new Error('Connect voice before submitting.')),
     stop: () => client.current?.stop(),
     interrupt: () => client.current?.interrupt(),
     toggleMuted: () => {

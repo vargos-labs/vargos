@@ -840,33 +840,6 @@
   .node > span:nth-child(2) {
     gap: 4px;
   }
-  .node:nth-of-type(1) {
-    left: 25% !important;
-    top: 24% !important;
-  }
-  .node:nth-of-type(2) {
-    left: 76% !important;
-    top: 24% !important;
-  }
-  .node:nth-of-type(3) {
-    left: 76% !important;
-    top: 75% !important;
-  }
-  .node:nth-of-type(4) {
-    left: 26% !important;
-    top: 75% !important;
-  }
-  .node:nth-of-type(5) {
-    left: 18% !important;
-    top: 67% !important;
-  }
-  .node:nth-of-type(6) {
-    left: 80% !important;
-    top: 67% !important;
-  }
-  .node:nth-of-type(n + 7) {
-    display: none;
-  }
   .surface {
     left: 5%;
     right: 5%;
@@ -961,13 +934,9 @@
     display: none;
   }
   .node:nth-of-type(1),
-  .node:nth-of-type(2) {
-    top: 28% !important;
-  }
+  .node:nth-of-type(2) { top: 28% !important; }
   .node:nth-of-type(3),
-  .node:nth-of-type(4) {
-    top: 70% !important;
-  }
+  .node:nth-of-type(4) { top: 70% !important; }
 }
 @media (prefers-reduced-motion: reduce) {
   .world * {
@@ -984,20 +953,10 @@
 }
 @media (min-width: 641px) and (max-width: 1000px) {
   .node:nth-of-type(1),
-  .node:nth-of-type(2) {
-    top: 29% !important;
-  }
+  .node:nth-of-type(2) { top: 29% !important; }
   .core {
     width: 360px;
     top: 48%;
-  }
-}
-@media (max-width: 640px) {
-  .node:nth-of-type(5) {
-    left: 24% !important;
-  }
-  .node:nth-of-type(6) {
-    left: 76% !important;
   }
 }
 
@@ -2199,5 +2158,297 @@
   .related small {
     font-size: 12px;
     color: #a3c6d8;
+  }
+}
+
+/* Mobile has three stable zones: conversation, workspace, and activity.
+   World objects share the camera; call controls always retain screen-space size. */
+@media (max-width: 640px), (max-height: 500px) {
+  .world {
+    min-height: 0;
+    --mobile-top: max(12px, env(safe-area-inset-top));
+    --mobile-bottom: max(12px, env(safe-area-inset-bottom));
+    --workspace-top: calc(var(--mobile-top) + 142px);
+    --workspace-bottom: calc(var(--mobile-bottom) + 60px);
+  }
+  .world .masthead {
+    top: var(--mobile-top);
+    left: 12px;
+    right: 12px;
+  }
+  .world .utility {
+    min-width: 44px;
+    height: 44px;
+  }
+  .world .core {
+    left: 50%;
+    top: 24%;
+    width: min(46vw, 190px);
+  }
+  .world .coreCaption {
+    margin-top: -22px;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    white-space: nowrap;
+  }
+  .world .coreCaption > small {
+    font-size: 12px;
+    letter-spacing: .04em;
+  }
+  .world .coreCaption > span {
+    font-size: 10px;
+    margin: 0;
+  }
+  .world .callAnchor {
+    left: 50%;
+    right: auto;
+    top: calc(43dvh - 28px);
+    width: min(330px, calc(100% - 24px));
+    transform: translateX(-50%);
+  }
+  .world .callAnchor .voiceControls {
+    position: relative;
+    align-items: start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    backdrop-filter: none;
+  }
+  .world .callAnchor .voiceControls:before {
+    content: "";
+    position: absolute;
+    inset: -24px 22px 10px;
+    border-bottom: 1px solid #65d9ff55;
+    border-radius: 50%;
+    pointer-events: none;
+  }
+  .world .callAnchor .voiceControls button {
+    position: relative;
+    min-width: 76px;
+    min-height: 60px;
+    padding: 10px;
+    background: #071724f5;
+    border: 1px solid #65d9ff45;
+    border-radius: 22px;
+    box-shadow: 0 4px 20px #0005;
+  }
+  .world .callAnchor .voiceControls button:nth-child(2) {
+    margin-top: 12px;
+  }
+  .world .callAnchor .voiceControls button:last-child {
+    border-color: #ff786b70;
+    background: #291b23f5;
+  }
+  .world .node {
+    width: 43vw;
+    max-width: 180px;
+    min-height: 52px;
+    padding: 10px 8px;
+    gap: 8px;
+    transform: translate(-50%, -50%) scale(max(1, calc(1 / var(--scene-zoom, 1))));
+  }
+  .world .node strong {
+    font-size: 13px;
+    line-height: 1.25;
+  }
+  .world .node small, .world .node em, .world .nodePreview {
+    display: none;
+  }
+  .world .nodeGlyph {
+    flex-shrink: 0;
+  }
+  .world .activityPanel {
+    left: 12px;
+    top: calc(var(--mobile-top) + 48px);
+    bottom: auto;
+    width: calc(100% - 24px);
+    max-height: 35dvh;
+  }
+  .world .activityDrawer[open] {
+    background: #071724fa;
+  }
+  .world[data-conversation="true"] {
+    --conversation-height: min(120px, 22dvh);
+    --workspace-bottom: calc(var(--mobile-bottom) + var(--conversation-height) + 12px);
+  }
+  .world .captions {
+    top: auto;
+    bottom: var(--mobile-bottom);
+    width: calc(100% - 24px);
+    padding: 10px 14px;
+    max-height: var(--conversation-height);
+    overflow: auto;
+    z-index: 14;
+  }
+  .world .captions > span > span { -webkit-line-clamp: 2; }
+  .world[data-focused="true"] .activityPanel { display: none; }
+  .world[data-focused="true"] .callAnchor {
+    top: calc(var(--mobile-top) + 52px);
+  }
+  .world[data-focused="true"] .core,
+  .world[data-focused="true"] .node,
+  .world[data-focused="true"] .focusAnchor {
+    display: none;
+  }
+  .world[data-focused="true"] .surface,
+  .world[data-focused="true"].voiceWorkspace .surface {
+    left: 8px;
+    top: var(--workspace-top);
+    bottom: var(--workspace-bottom);
+    width: calc(100% - 16px);
+    height: auto;
+    min-height: 0;
+    max-height: none;
+  }
+  .world[data-focused="true"][data-pinned="true"] .surface {
+    bottom: calc(var(--workspace-bottom) + 56px);
+    height: auto;
+    max-height: none;
+  }
+  .world .surfaceBody {
+    padding: 16px;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+  }
+  .world .surfaceTop {
+    min-height: 52px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    overflow: visible;
+  }
+  .world .surfaceTop button {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 10px;
+    border-radius: 12px;
+  }
+  .world .surfaceTop button > span { display: none; }
+  .world .surfaceTop button:last-child { margin-left: auto; }
+  .world .surfaceTop button svg {
+    width: 18px;
+    height: 18px;
+  }
+  .world .pins {
+    bottom: var(--workspace-bottom);
+  }
+  .world .pins button {
+    min-height: 44px;
+  }
+}
+
+@media (max-height: 500px) and (min-width: 641px) {
+  .world .core {
+    left: 25%;
+    top: 30%;
+    width: 150px;
+  }
+  .world .callAnchor {
+    left: 25%;
+    top: 52%;
+    width: min(310px, 46%);
+  }
+  .world .node {
+    width: 20vw;
+    max-width: 180px;
+  }
+  .world .node:nth-of-type(n) {
+    top: var(--node-y) !important;
+  }
+  .world .activityPanel {
+    left: 50%;
+    top: auto;
+    bottom: var(--mobile-bottom);
+    width: calc(50% - 12px);
+  }
+  .world .captions {
+    left: 25%;
+    width: 44%;
+    top: auto;
+    bottom: var(--mobile-bottom);
+    max-height: var(--conversation-height);
+  }
+  .world[data-focused="true"] .callAnchor {
+    left: 22%;
+    width: min(310px, 42%);
+    top: 42%;
+  }
+  .world[data-focused="true"] .activityPanel {
+    left: calc(44% + 8px);
+    width: calc(56% - 16px);
+  }
+  .world {
+    --workspace-top: calc(var(--mobile-top) + 124px);
+  }
+  .world[data-focused="true"] .callAnchor .voiceControls button {
+    min-height: 48px;
+    padding: 6px 10px;
+  }
+  .world .surfaceBody h1 {
+    font-size: 22px;
+    margin-block: 8px 12px;
+  }
+  .world .surfaceTop button {
+    flex-direction: row;
+    min-height: 44px;
+    gap: 8px;
+  }
+  .world[data-focused="true"] .surface,
+  .world[data-focused="true"].voiceWorkspace .surface {
+    left: calc(44% + 8px);
+    top: calc(var(--mobile-top) + 48px);
+    width: calc(56% - 16px);
+  }
+  .world[data-focused="true"] .pins {
+    left: calc(44% + 8px);
+    max-width: calc(56% - 16px);
+  }
+}
+
+/* Notebook workspace: content occupies the foreground; speech stays accessible. */
+.world .captions {
+  background: #07172455;
+  backdrop-filter: blur(8px);
+  max-height: 22dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+.world .captions > span > span { display: block; white-space: pre-wrap; }
+.world .surface { background: #0b1d2be8; border-radius: 24px; }
+.notebook { line-height: 1.75; overflow-wrap: anywhere; }
+.notebook > small { color: #a4bdcb; font-size: 11px; }
+.notebook p { white-space: pre-wrap; }
+.notebook ul { padding-left: 22px; }
+.notebook li { padding: 8px 0; border-bottom: 1px solid #8fd7ee18; }
+.world .callAnchor .voiceControls button:nth-child(2) { margin-top: 0; }
+@media (max-width: 640px), (max-height: 500px) {
+  .world .callAnchor { width: 180px; }
+  .world .callAnchor .voiceControls:before { display: none; }
+  .world .surfaceBody { font-size: 15px; line-height: 1.65; }
+  .world .captions {
+    background: #07172455;
+    box-sizing: border-box;
+    max-height: var(--conversation-height, 120px);
+  }
+}
+
+@media (min-width: 641px) and (min-height: 501px) {
+  .world[data-conversation="true"] .surface {
+    bottom: calc(22dvh + max(85px, calc(env(safe-area-inset-bottom) + 70px)) + 12px);
+    height: auto;
+    max-height: none;
   }
 }

@@ -2,7 +2,6 @@
 
 import {
   useEffect,
-  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -11,257 +10,54 @@ import { flushSync } from "react-dom";
 import {
   Mic,
   MicOff,
-  Pause,
-  Play,
   PhoneOff,
-  ArrowLeft,
   X,
   Radio,
   Pin,
   Search,
   LocateFixed,
-  GripHorizontal,
-  Columns2,
-  Maximize2,
-  Minimize2,
   CircleGauge,
   Sparkles,
-  Ellipsis,
   Check,
   TriangleAlert,
 } from "lucide-react";
-import type { WorkspaceCommand } from "@vargos/lib/voice";
+import type { WorkspaceCommand, WorkspaceDocument } from "@vargos/lib/voice";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { SpatialReactor } from "@/components/spatial/reactor";
 import { useVoiceConversation } from "@/lib/use-voice-conversation";
-import { api } from "@/lib/api";
-import type { TranscriptEvent } from "@/lib/types";
+import { useResourceActions } from "@/components/workspace/use-resource-actions";
 import {
   definitionFor,
-  definitions,
   relatedResources,
-  type SceneNode,
-  type Relationship,
   type NavigationFrame,
-  type ResourceAction,
 } from "@/lib/spatial/model";
-import { useSpatialResources, type LiveResource } from "@/lib/spatial/live";
+import type { LiveResource } from "@/lib/spatial/live";
 import styles from "./world.module.css";
+import { workspaceViews, workspaceResourceViews } from "@/components/generative-ui";
+import { clusters, useWorkspaceResources } from "@/components/workspace/use-workspace-resources";
+import { PanelToolbar } from "@/components/workspace/panel-toolbar";
+import { PanelContent } from "@/components/workspace/panel-content";
 
 import { pinchCamera, type Camera, type Point } from "@/lib/spatial/gestures";
 type Visit = NavigationFrame & { camera: Camera };
 const home: Camera = { x: 0, y: 0, zoom: 1 };
-const clusters = [
-  {
-    id: "conversations",
-    title: "Conversations",
-    x: 32,
-    y: 24,
-  },
-  {
-    id: "work",
-    title: "Activity",
-    x: 77,
-    y: 24,
-  },
-  { id: "connections", title: "Channels", x: 83, y: 67 },
-  { id: "knowledge", title: "Memory", x: 25, y: 75 },
-  {
-    id: "runtime",
-    title: "Runtime",
-    x: 12,
-    y: 49,
-  },
-  {
-    id: "abilities",
-    title: "Connected tools",
-    x: 85,
-    y: 47,
-  },
-].map((group) => ({
-  ...group,
-  kinds: Object.entries(definitions)
-    .filter(([, definition]) => definition.group === group.id)
-    .map(([kind]) => kind),
-}));
-function textContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content))
-    return content
-      .map((block) =>
-        block &&
-        typeof block === "object" &&
-        "text" in block &&
-        typeof block.text === "string"
-          ? block.text
-          : "",
-      )
-      .filter(Boolean)
-      .join("\n");
-  return "";
-}
-function SavedTranscript({ path }: { path: string }) {
-  const [events, setEvents] = useState<TranscriptEvent[]>([]);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [query, setQuery] = useState("");
-  const [includeTools, setIncludeTools] = useState(false);
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    let disposed = false;
-    setLoading(true);
-    setError("");
-    void api
-      .transcript(path)
-      .then((data) => {
-        if (!disposed) setEvents(data.events);
-      })
-      .catch(() => {
-        if (!disposed) setError("Unable to load this transcript.");
-      })
-      .finally(() => {
-        if (!disposed) setLoading(false);
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [path, retry]);
-  const messages = events.filter(
-    (event) =>
-      event.kind === "message" &&
-      (includeTools || event.role === "user" || event.role === "assistant") &&
-      (!query ||
-        textContent(event.content).toLowerCase().includes(query.toLowerCase())),
-  );
-  return (
-    <div className={styles.thread} aria-busy={loading}>
-      <div className={styles.threadTools}>
-        <input
-          aria-label="Find in conversation"
-          placeholder="Find in this conversation…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <label>
-          <input
-            type="checkbox"
-            checked={includeTools}
-            onChange={(e) => setIncludeTools(e.target.checked)}
-          />{" "}
-          Tool messages
-        </label>
-      </div>
-      {loading && <p>Reading session…</p>}
-      {error && (
-        <p role="alert">
-          {error}{" "}
-          <button onClick={() => setRetry((value) => value + 1)}>Retry</button>
-        </p>
-      )}
-      {!loading && !error && !messages.length && (
-        <p>
-          {query
-            ? "No messages match this search."
-            : "No conversation messages yet."}
-        </p>
-      )}
-      {!loading && !error && (
-        <small>
-          {messages.length} messages{query ? " matching" : ""}
-        </small>
-      )}
-      {!loading &&
-        !error &&
-        messages.map(
-          (event, index) =>
-            event.kind === "message" && (
-              <article key={index} data-role={event.role}>
-                <small>
-                  {event.role} ·{" "}
-                  {event.at ? new Date(event.at).toLocaleTimeString() : ""}
-                </small>
-                <p>
-                  {textContent(event.content) ||
-                    "Tool or structured event · no outward text"}
-                </p>
-              </article>
-            ),
-        )}
-    </div>
-  );
-}
-function MemorySearch() {
-  const [query, setQuery] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [hits, setHits] = useState<
-    { citation: string; content: string; score: number }[] | null
-  >(null);
-  async function search() {
-    if (!query.trim() || busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      const result = await api.rpc("memory.search", {
-        query: query.trim(),
-        maxResults: 8,
-      });
-      if (!result.ok) throw Error(result.error ?? "Search failed");
-      setHits((result.result ?? []) as typeof hits);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Search failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <>
-      <form
-        className={styles.search}
-        onSubmit={(e) => {
-          e.preventDefault();
-          void search();
-        }}
-      >
-        <input
-          aria-label="Search memory"
-          placeholder="Find a thought, decision, or memory…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <button disabled={busy || !query.trim()}>
-          {busy ? "Searching…" : "Explore ↗"}
-        </button>
-      </form>
-      {error && <p role="alert">{error}</p>}
-      {hits?.length === 0 && <p>No matching memories.</p>}
-      {hits?.map((hit, i) => (
-        <article className={styles.memory} key={i}>
-          <small>{hit.citation}</small>
-          <details className={styles.passage}>
-            <summary>
-              {hit.content.slice(0, 160)}
-              {hit.content.length > 160 ? "…" : ""}
-              <span>Read passage</span>
-            </summary>
-            <p>{hit.content}</p>
-          </details>
-        </article>
-      ))}
-    </>
-  );
-}
-
 export default function SpatialWorld() {
-  const [neighborhoodPage, setNeighborhoodPage] = useState(0);
   const [panelOrigin, setPanelOrigin] = useState<Point | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
+  const [mobile, setMobile] = useState(false);
   useEffect(() => {
-    const media = window.matchMedia("(min-width: 641px)");
-    const sync = () => setActivityOpen(media.matches);
+    const media = window.matchMedia("(min-width: 641px) and (min-height: 501px)");
+    const sync = () => {
+      setActivityOpen(media.matches);
+      setMobile(!media.matches);
+    };
     sync();
     media.addEventListener("change", sync);
-    return () => media.removeEventListener("change", sync);
+    window.addEventListener("resize", sync);
+    return () => {
+      media.removeEventListener("change", sync);
+      window.removeEventListener("resize", sync);
+    };
   }, []);
   const voice = useVoiceConversation(controlWorkspace);
   const [quiet, setQuiet] = useState(false);
@@ -290,7 +86,6 @@ export default function SpatialWorld() {
     const timer = setTimeout(() => setCompletion(null), 4500);
     return () => clearTimeout(timer);
   }, [completion]);
-  const live = useSpatialResources();
   const [pinned, setPinned] = useState<string[]>([]);
   const [compareWith, setCompareWith] = useState<string | null>(null);
   const [comparison, setComparison] = useState<
@@ -301,29 +96,11 @@ export default function SpatialWorld() {
   const [panelPositions, setPanelPositions] = useState<Record<string, Point>>(
     {},
   );
-  const controlTouch = useRef<{ id: number; x: number; y: number } | null>(
-    null,
-  );
-  const panelDrag = useRef<{
-    id: string;
-    pointer: number;
-    x: number;
-    y: number;
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-  } | null>(null);
   const [query, setQuery] = useState("");
-  const [operation, setOperation] = useState<
-    Record<string, { busy: boolean; message: string; failed?: boolean }>
-  >({});
-  const [confirmation, setConfirmation] = useState<{
-    resource: LiveResource;
-    action: ResourceAction;
-  } | null>(null);
-  const [captionVisible, setCaptionVisible] = useState(false);
   const [layoutReady, setLayoutReady] = useState(false);
+  const transcriptRef = useRef<HTMLElement>(null);
+  const followTranscript = useRef(true);
+  const [notebook, setDocument] = useState<WorkspaceDocument | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [history, setHistory] = useState<Visit[]>([]);
   const [camera, setCamera] = useState<Camera>(home);
@@ -358,195 +135,12 @@ export default function SpatialWorld() {
   const origin = useRef<HTMLElement | null>(null);
   const hold = useRef<ReturnType<typeof setTimeout> | null>(null);
   const held = useRef(false);
-  const resourceMap = useMemo(() => {
-    const map = new Map<string, LiveResource>(
-      live.resources.map((r) => [r.id, r]),
-    );
-    map.set("find", {
-      id: "find",
-      kind: "collection",
-      title: "Find in workspace",
-      summary: "",
-      status: {
-        dimension: "availability",
-        value: "available",
-        label: "",
-        tone: "neutral",
-      },
-      actions: [],
-    });
-    map.set("voice-context", {
-      id: "voice-context",
-      kind: "context",
-      title: "Voice usage",
-      summary:
-        "Input and output tokens reported for the latest response.",
-      status: {
-        dimension: "availability",
-        value: voice.usage ? "available" : "unknown",
-        label: voice.usage ? "Last response" : "No response usage yet",
-        tone: "neutral",
-      },
-      actions: [],
-      facts: voice.usage
-        ? [
-            {
-              label: "Input tokens",
-              value: voice.usage.inputTokens.toLocaleString(),
-            },
-            {
-              label: "Output tokens",
-              value: voice.usage.outputTokens.toLocaleString(),
-            },
-          ]
-        : undefined,
-    });
-    map.set("voice", {
-      id: "voice",
-      kind: "voice",
-      title: "Voice conversation",
-      summary: voice.sessionKey || "Your conversation starts here",
-      status: {
-        dimension: "session",
-        value: voice.active ? "running" : "idle",
-        label: voice.status,
-        tone: "neutral",
-      },
-      actions: [],
-    });
-    for (const item of voice.activities)
-      map.set(`activity:${item.id}`, {
-        id: `activity:${item.id}`,
-        kind:
-          item.kind === "tool"
-            ? "tool-call"
-            : item.kind === "task"
-              ? "task"
-              : "tool-call",
-        title: item.label,
-        summary:
-          item.kind === "task"
-            ? "Delegated agent task"
-            : item.kind === "skill"
-              ? "Skill usage"
-              : "Tool execution",
-        status: {
-          dimension: "execution",
-          value: item.state,
-          label:
-            item.state === "running" && !voice.active
-              ? "Last seen running"
-              : item.state,
-          tone:
-            item.state === "failed"
-              ? "attention"
-              : item.state === "running"
-                ? "active"
-                : "neutral",
-        },
-        actions: [],
-      });
-    for (const group of clusters) {
-      const members = [...map.values()].filter((r) =>
-        group.kinds.includes(r.kind),
-      );
-      map.set(group.id, {
-        id: group.id,
-        kind: "collection",
-        title: group.title,
-        summary:
-          !live.updatedAt && group.id !== "work"
-            ? "Reading live state…"
-            : `${members.length} ${group.id === "work" ? (members.length === 1 ? "activity" : "activities") : group.id === "conversations" ? "conversations" : group.id === "connections" ? "channels" : group.id === "runtime" ? "runtime components" : group.id === "knowledge" ? "memory indexes" : "tool connections"}`,
-        status: {
-          dimension: "availability",
-          value: "available",
-          label: `${members.length} in this field`,
-          tone: "neutral",
-        },
-        actions: [],
-      });
-    }
-    return map;
-  }, [
-    live.resources,
-    live.updatedAt,
-    voice.activities,
-    voice.sessionKey,
-    voice.status,
-    voice.active,
-    voice.usage,
-  ]);
-  const relationships = useMemo(() => {
-    const links: Relationship[] = [
-      ...live.relationships,
-      {
-        from: "voice",
-        to: "voice-context",
-        label: "response usage",
-        inverseLabel: "voice conversation",
-      },
-    ];
-    for (const group of clusters)
-      for (const r of resourceMap.values())
-        if (group.kinds.includes(r.kind))
-          links.push({
-            from: group.id,
-            to: r.id,
-            label: "contains",
-            inverseLabel: "in collection",
-          });
-    for (const item of voice.activities) {
-      const serviceId = item.method
-        ? `service:${item.method.split(".")[0]}`
-        : undefined;
-      if (serviceId && resourceMap.has(serviceId))
-        links.push({
-          from: `activity:${item.id}`,
-          to: serviceId,
-          label: "uses service",
-          inverseLabel: "used by",
-        });
-      links.push({
-        from: "voice",
-        to: `activity:${item.id}`,
-        label: item.kind === "task" ? "delegated" : "used",
-        inverseLabel: "from voice conversation",
-      });
-    }
-    return links;
-  }, [resourceMap, live.relationships, voice.activities]);
-  const selectedResource = selected ? resourceMap.get(selected) : undefined;
-  const selectedGroup = clusters.find((c) => c.id === selected);
-  const related = selected ? relatedResources(selected, relationships) : [];
-  const neighborhood = selectedGroup
-    ? [...resourceMap.values()].filter((resource) =>
-        selectedGroup.kinds.includes(resource.kind),
-      )
-    : related.flatMap((link) => {
-        const resource = resourceMap.get(link.resourceId);
-        return resource && resource.kind !== "collection" ? [resource] : [];
-      });
-  const nodes: SceneNode[] = selected
-    ? neighborhood
-        .slice(neighborhoodPage * 8, (neighborhoodPage + 1) * 8)
-        .map((resource, index, all) => ({
-          id: `node:${resource.id}`,
-          resourceId: resource.id,
-          representation: "word",
-          position: {
-            x: 29 + Math.cos((index / all.length) * Math.PI * 2) * 22,
-            y: 49 + Math.sin((index / all.length) * Math.PI * 2) * 29,
-          },
-        }))
-    : clusters
-        .filter((group) => group.id !== "work")
-        .map((group) => ({
-          id: `node:${group.id}`,
-          resourceId: group.id,
-          representation: "word",
-          position: { x: group.x, y: group.y },
-        }));
+  useEffect(() => {
+    if (followTranscript.current && transcriptRef.current)
+      transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
+  }, [voice.messages]);
+  const { live, resourceMap, relationships } = useWorkspaceResources(voice, notebook);
+  const { operation, confirmation, setConfirmation, runAction } = useResourceActions(open, live.refresh, () => setWheel(null));
   const running = voice.activities.filter(
     (item) => item.state === "running",
   ).length;
@@ -570,67 +164,47 @@ export default function SpatialWorld() {
     );
     setWheel(null);
   }
-  async function runAction(
-    resource: LiveResource,
-    action: ResourceAction,
-    confirmed = false,
-  ) {
-    if (action.disabledReason || resource.stale || operation[resource.id]?.busy)
-      return;
-    if (action.command === "navigate") {
-      open(action.resourceId);
-      return;
-    }
-    if (action.confirmation && !confirmed) {
-      setConfirmation({ resource, action });
-      setWheel(null);
-      return;
-    }
-    setConfirmation(null);
-    setWheel(null);
-    setOperation((items) => ({
-      ...items,
-      [resource.id]: { busy: true, message: `${action.label}…` },
-    }));
-    try {
-      const response = await api.rpc(action.method, action.params ?? {});
-      if (!response.ok) throw new Error(response.error || "Request failed");
-      setOperation((items) => ({
-        ...items,
-        [resource.id]: {
-          busy: false,
-          message: `${action.label} completed.`,
-        },
-      }));
-      live.refresh();
-    } catch (error) {
-      setOperation((items) => ({
-        ...items,
-        [resource.id]: {
-          busy: false,
-          failed: true,
-          message:
-            error instanceof Error
-              ? error.message
-              : "Request failed. Inspect state before retrying.",
-        },
-      }));
-    }
-  }
   function controlWorkspace(command: WorkspaceCommand) {
+    if (command.action === "present") {
+      if (!command.document) return { error: "A document is required." };
+      for (const block of command.document.blocks) {
+        if (block.type !== "resource") continue;
+        if (!resourceMap.has(block.target)) return { error: `Unknown resource: ${block.target}. Use find first.` };
+        if (block.view && !workspaceResourceViews.includes(block.view))
+          return { error: `Unsupported resource view: ${block.view}.` };
+      }
+      setDocument(command.document);
+      setSelected("notebook");
+      setComparison(null);
+      return { status: "applied", id: "notebook", title: command.document.title };
+    }
     const id = command.target ?? selected;
-    if (command.action === "find")
+    if (command.action === "find") {
+      const normalize = (text: string) => text.toLowerCase().replace(/\b(sessions?|conversations?)\b/g, "conversation");
+      const query = normalize(command.query ?? "").trim();
+      const matches = [...resourceMap.values()].filter((resource) =>
+        normalize(`${resource.id} ${resource.kind} ${resource.title} ${resource.summary}`).includes(query),
+      );
+      const describe = (resource: LiveResource) => ({
+        id: resource.id,
+        title: resource.title,
+        kind: resource.kind,
+        summary: resource.summary.slice(0, 160),
+        group: definitionFor(resource.kind).group,
+        actions: resource.actions.map(action => ({ id: action.id, label: action.label, disabledReason: action.disabledReason })),
+      });
+      const offset = command.offset ?? 0;
+      const objects = matches.slice(offset, offset + 20).map(describe);
       return {
         selected,
-        objects: [...resourceMap.values()]
-          .filter((resource) =>
-            `${resource.title} ${resource.summary}`
-              .toLowerCase()
-              .includes((command.query ?? "").toLowerCase()),
-          )
-          .slice(0, 30)
-          .map(({ id, title, kind }) => ({ id, title, kind })),
+        selection: selected && resourceMap.has(selected) ? describe(resourceMap.get(selected)!) : null,
+        objects,
+        views: workspaceResourceViews,
+        blocks: workspaceViews,
+        total: matches.length,
+        nextOffset: offset + objects.length < matches.length ? offset + objects.length : null,
       };
+    }
     if (command.action === "back") {
       back();
       return { status: "applied" };
@@ -694,7 +268,6 @@ export default function SpatialWorld() {
         y: rect.y + rect.height / 2,
       });
     } else setPanelOrigin(null);
-    setNeighborhoodPage(0);
     if (window.matchMedia("(max-width: 640px)").matches) setActivityOpen(false);
     setExpanded(null);
     if (
@@ -738,7 +311,6 @@ export default function SpatialWorld() {
       origin.current?.focus();
       return;
     }
-    setNeighborhoodPage(0);
     const previous = history.at(-1);
     setHistory((h) => h.slice(0, -1));
     setSelected(previous?.resourceId ?? null);
@@ -835,12 +407,6 @@ export default function SpatialWorld() {
     return () => clearTimeout(timer);
   }, [pinned, camera, selected, panelPositions, layoutReady]);
   useEffect(() => {
-    if (!voice.messages.length) return;
-    setCaptionVisible(true);
-    const timer = setTimeout(() => setCaptionVisible(false), 12000);
-    return () => clearTimeout(timer);
-  }, [voice.messages]);
-  useEffect(() => {
     const tick = () =>
       setTime(
         new Date().toLocaleTimeString([], {
@@ -901,45 +467,7 @@ export default function SpatialWorld() {
       className={styles.voiceControls}
       role="group"
       aria-label="Voice controls"
-      onPointerDown={(e) => {
-        if (e.pointerType === "touch")
-          controlTouch.current = {
-            id: e.pointerId,
-            x: e.clientX,
-            y: e.clientY,
-          };
-      }}
-      onPointerCancel={() => {
-        controlTouch.current = null;
-      }}
-      onPointerUp={(e) => {
-        const start = controlTouch.current;
-        controlTouch.current = null;
-        if (
-          e.pointerType !== "touch" ||
-          start?.id !== e.pointerId ||
-          Math.hypot(e.clientX - start.x, e.clientY - start.y) > 12
-        )
-          return;
-        const button = (e.target as HTMLElement).closest("button");
-        if (
-          !button ||
-          !button.contains(document.elementFromPoint(e.clientX, e.clientY))
-        )
-          return;
-        e.preventDefault();
-        // Activate on touch release even after captured drags; keep keyboard/native mouse clicks.
-        button.click();
-      }}
-      onClickCapture={(e) => {
-        if (
-          e.nativeEvent instanceof PointerEvent &&
-          e.nativeEvent.pointerType === "touch"
-        ) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-      }}
+
     >
       <button
         disabled={!voice.active}
@@ -952,26 +480,12 @@ export default function SpatialWorld() {
       </button>
       <button
         disabled={!voice.active}
-        onClick={voice.togglePaused}
-        aria-label={voice.paused ? "Resume audio" : "Pause audio"}
-        title={
-          voice.paused
-            ? "Resume audio"
-            : "Pause audio; background work continues"
-        }
-        aria-pressed={voice.paused}
-      >
-        {voice.paused ? <Play /> : <Pause />}
-        <span>{voice.paused ? "Resume" : "Pause audio"}</span>
-      </button>
-      <button
-        disabled={!voice.active}
         onClick={voice.stop}
         aria-label="End voice call"
         title="End voice call; background work may continue"
       >
         <PhoneOff />
-        <span>Hang up</span>
+        <span>End call</span>
       </button>
     </div>
   );
@@ -979,6 +493,7 @@ export default function SpatialWorld() {
     <main
       className={`${styles.world} ${quiet ? styles.quiet : ""} ${showInstruments ? styles.voiceWorkspace : ""}`}
       data-focused={!!selected}
+      data-conversation={!!voice.messages.length}
       data-pinned={pinned.length > 0}
       data-detail={
         camera.zoom < 0.8 ? "overview" : camera.zoom > 1.2 ? "close" : "normal"
@@ -1193,157 +708,6 @@ export default function SpatialWorld() {
               strokeOpacity=".04"
             />
           </svg>
-          <svg
-            className={styles.edges}
-            viewBox="0 0 100 100"
-            preserveAspectRatio="none"
-            aria-hidden="true"
-          >
-            {selected &&
-              nodes.map((node) => (
-                <path
-                  data-active={
-                    resourceMap.get(node.resourceId)?.status.dimension ===
-                      "execution" &&
-                    resourceMap.get(node.resourceId)?.status.value === "running"
-                  }
-                  key={node.id}
-                  d={`M29 49 Q29 ${node.position.y} ${node.position.x} ${node.position.y}`}
-                />
-              ))}
-          </svg>
-          {selectedResource && selected !== "voice" && (
-            <div className={styles.focusAnchor}>
-              <small>
-                {selectedGroup
-                  ? "FIELD"
-                  : definitionFor(selectedResource.kind).label}
-              </small>
-              <strong>{selectedResource.title}</strong>
-              <span>{selectedResource.status.label}</span>
-              {neighborhood.length > 8 && (
-                <div
-                  className={styles.orbitPages}
-                  aria-label="Explore related objects"
-                >
-                  <button
-                    disabled={neighborhoodPage === 0}
-                    onClick={() => setNeighborhoodPage((page) => page - 1)}
-                    aria-label="Previous objects"
-                  >
-                    ←
-                  </button>
-                  <span>
-                    {neighborhoodPage * 8 + 1}–
-                    {Math.min((neighborhoodPage + 1) * 8, neighborhood.length)}{" "}
-                    / {neighborhood.length}
-                  </span>
-                  <button
-                    disabled={(neighborhoodPage + 1) * 8 >= neighborhood.length}
-                    onClick={() => setNeighborhoodPage((page) => page + 1)}
-                    aria-label="Next objects"
-                  >
-                    →
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-          {nodes.map((node) => {
-            const resource = resourceMap.get(node.resourceId)!;
-            const definition = definitionFor(
-              clusters.find((c) => c.id === resource.id)?.kinds[0] ??
-                resource.kind,
-            );
-            const cluster = clusters.find((c) => c.id === resource.id);
-            const executing =
-              voice.active &&
-              voice.activities.some(
-                (item) =>
-                  item.state === "running" &&
-                  (resource.id === `activity:${item.id}` ||
-                    (item.method &&
-                      resource.id === `service:${item.method.split(".")[0]}`) ||
-                    (resource.id === "runtime" &&
-                      item.method &&
-                      resourceMap.has(`service:${item.method.split(".")[0]}`))),
-              );
-            return (
-              <button
-                className={`${styles.node} ${styles[definition.family]} ${resource.status.tone === "attention" ? styles.attention : ""}`}
-                key={node.id}
-                data-state={resource.status.value}
-                data-executing={executing}
-                style={{
-                  left: `${node.position.x}%`,
-                  top: `${node.position.y}%`,
-                }}
-                onClick={(e) => {
-                  if (performance.now() < ignoreClickUntil.current) return;
-                  if (held.current) {
-                    held.current = false;
-                    return;
-                  }
-                  open(resource.id, e.currentTarget);
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  showMenu(resource.id, e.clientX, e.clientY, e.currentTarget);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "F10" && e.shiftKey) {
-                    e.preventDefault();
-                    const box = e.currentTarget.getBoundingClientRect();
-                    showMenu(
-                      resource.id,
-                      box.x + box.width / 2,
-                      box.y + box.height / 2,
-                      e.currentTarget,
-                    );
-                  }
-                }}
-                onPointerDown={(e) => {
-                  if (e.pointerType !== "touch") return;
-                  const element = e.currentTarget;
-                  hold.current = setTimeout(() => {
-                    held.current = true;
-                    showMenu(resource.id, e.clientX, e.clientY, element);
-                  }, 550);
-                }}
-                onPointerUp={() => {
-                  if (hold.current) clearTimeout(hold.current);
-                }}
-                onPointerMove={() => {
-                  if (hold.current) clearTimeout(hold.current);
-                }}
-                onPointerCancel={() => {
-                  if (hold.current) clearTimeout(hold.current);
-                }}
-              >
-                <span className={styles.nodeGlyph} aria-hidden="true" />
-                <span>
-                  {!cluster && <small>{definition.label}</small>}
-                  <strong>
-                    {resource.title}
-                    {executing && (
-                      <span className={styles.workingLabel}> · Working</span>
-                    )}
-                  </strong>
-                  <em>
-                    {resource.kind === "collection"
-                      ? resource.summary
-                      : `${selected ? `${related.find((link) => link.resourceId === resource.id)?.label ?? "contains"} · ` : ""}${resource.stale ? "Last known · " : ""}${resource.status.label}`}
-                  </em>
-                  {!cluster && (
-                    <span className={styles.nodePreview}>
-                      {resource.summary}
-                    </span>
-                  )}
-                </span>
-                <b aria-hidden="true">↗</b>
-              </button>
-            );
-          })}
           <div
             className={`${styles.core} ${selected === "voice" ? styles.voiceScene : ""}`}
           >
@@ -1380,11 +744,11 @@ export default function SpatialWorld() {
             </button>
             {voice.active && (
               <>
-                <div className={styles.coreCaption} role="status">
-                  <small>{displayStatus}</small>
+                <div className={styles.coreCaption}>
+                  <small role="status">{displayStatus}</small>
                   <span>
                     {elapsed}
-                    {running
+                    {!mobile && running
                       ? ` · ${running} running ${running === 1 ? "activity" : "activities"}`
                       : ""}
                   </span>
@@ -1517,21 +881,17 @@ export default function SpatialWorld() {
         </button>
       )}
       {!!voice.messages.length && (
-        <button
-          className={`${styles.captions} ${captionVisible ? styles.captionVisible : ""} ${selected ? styles.compactCaptions : ""}`}
-          onClick={() => open("voice")}
-          onFocus={() => setCaptionVisible(true)}
-          aria-label="Open recent conversation transcript"
-          aria-hidden={!captionVisible}
-          tabIndex={captionVisible ? 0 : -1}
-        >
-          {voice.messages.slice(selected ? -1 : -2).map((message, index) => (
+        <section ref={transcriptRef} onScroll={(event) => {
+          const element = event.currentTarget;
+          followTranscript.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+        }} className={`${styles.captions} ${styles.captionVisible}`} aria-label="Recent conversation" tabIndex={0}>
+          {voice.messages.map((message, index) => (
             <span key={index}>
               <small>{message.role}</small>
               <span>{message.text}</span>
             </span>
           ))}
-        </button>
+        </section>
       )}
       {[...new Set([...pinned, ...(selected ? [selected] : [])])].map(
         (id, panelIndex) => {
@@ -1581,187 +941,20 @@ export default function SpatialWorld() {
                 } as CSSProperties
               }
             >
-              <div className={styles.surfaceTop}>
-                <button
-                  onClick={() => (foreground ? back() : open(id))}
-                  aria-label={
-                    foreground ? "Return to previous view" : "Focus panel"
-                  }
-                  title={foreground ? "Back" : "Focus this panel"}
-                >
-                  <ArrowLeft />
-                </button>
-
-                <button
-                  className={styles.panelGrip}
-                  aria-label={`Move ${selectedResource.title} panel`}
-                  title="Drag to move; arrow keys to move without dragging"
-                  disabled={expanded === id}
-                  onPointerDown={(e) => {
-                    if (e.button !== 0) return;
-                    setComparison(null);
-                    setExpanded(null);
-                    e.preventDefault();
-                    const rect = e.currentTarget
-                      .closest("section")!
-                      .getBoundingClientRect();
-                    panelDrag.current = {
-                      id,
-                      pointer: e.pointerId,
-                      x: e.clientX,
-                      y: e.clientY,
-                      left: rect.left,
-                      top: rect.top,
-                      width: rect.width,
-                      height: rect.height,
-                    };
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                  }}
-                  onPointerMove={(e) => {
-                    const drag = panelDrag.current;
-                    if (!drag || drag.id !== id || drag.pointer !== e.pointerId)
-                      return;
-                    setPanelPositions((items) => ({
-                      ...items,
-                      [id]: {
-                        x: Math.max(
-                          8,
-                          Math.min(
-                            innerWidth - drag.width - 8,
-                            drag.left + e.clientX - drag.x,
-                          ),
-                        ),
-                        y: Math.max(
-                          80,
-                          Math.min(
-                            innerHeight - 120,
-                            drag.top + e.clientY - drag.y,
-                          ),
-                        ),
-                      },
-                    }));
-                  }}
-                  onPointerUp={(e) => {
-                    panelDrag.current = null;
-                    if (e.currentTarget.hasPointerCapture(e.pointerId))
-                      e.currentTarget.releasePointerCapture(e.pointerId);
-                  }}
-                  onPointerCancel={() => {
-                    panelDrag.current = null;
-                  }}
-                  onKeyDown={(e) => {
-                    if (!e.key.startsWith("Arrow")) return;
-                    setComparison(null);
-                    e.preventDefault();
-                    const rect = e.currentTarget
-                      .closest("section")!
-                      .getBoundingClientRect();
-                    setPanelPositions((items) => ({
-                      ...items,
-                      [id]: {
-                        x: Math.max(
-                          8,
-                          Math.min(
-                            innerWidth - rect.width - 8,
-                            rect.left +
-                              (e.key === "ArrowRight"
-                                ? 24
-                                : e.key === "ArrowLeft"
-                                  ? -24
-                                  : 0),
-                          ),
-                        ),
-                        y: Math.max(
-                          80,
-                          Math.min(
-                            innerHeight - 120,
-                            rect.top +
-                              (e.key === "ArrowDown"
-                                ? 24
-                                : e.key === "ArrowUp"
-                                  ? -24
-                                  : 0),
-                          ),
-                        ),
-                      },
-                    }));
-                  }}
-                >
-                  <GripHorizontal />
-                  <span className={styles.panelLabel}>
-                    {selectedResource.title}
-                  </span>
-                </button>
-                <button
-                  aria-label={`Actions for ${selectedResource.title}`}
-                  title="Object actions"
-                  onClick={(event) => {
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    showMenu(
-                      id,
-                      rect.left + rect.width / 2,
-                      rect.bottom,
-                      event.currentTarget,
-                    );
-                  }}
-                >
-                  <Ellipsis />
-                </button>
-                {selectedResource.kind !== "collection" && (
-                  <button
-                    aria-label="Compare with another object"
-                    title="Choose another object to compare"
-                    onClick={() => {
-                      setPinned((items) => [...new Set([...items, id])]);
-                      setCompareWith(id);
-                      setQuery("");
-                      open("find");
-                    }}
-                  >
-                    <Columns2 />
-                  </button>
-                )}
-                <button
-                  aria-label={
-                    expanded === id ? "Restore panel size" : "Expand panel"
-                  }
-                  title={
-                    expanded === id ? "Restore size" : "Expand for reading"
-                  }
-                  aria-pressed={expanded === id}
-                  onClick={() => {
-                    if (!foreground) open(id);
-                    setExpanded(expanded === id ? null : id);
-                  }}
-                >
-                  {expanded === id ? <Minimize2 /> : <Maximize2 />}
-                </button>
-                <button
-                  onClick={() => pin(id)}
-                  aria-label={pinned.includes(id) ? "Unpin panel" : "Pin panel"}
-                  aria-pressed={pinned.includes(id)}
-                  title="Keep this panel open"
-                >
-                  <Pin />
-                </button>
-                <button
-                  onClick={() => {
-                    setPinned((items) => items.filter((item) => item !== id));
-                    if (comparison?.includes(id)) setComparison(null);
-                    setExpanded(null);
-                    if (id === "find" && compareWith) {
-                      setSelected(compareWith);
-                      setCompareWith(null);
-                    } else if (foreground) {
-                      setSelected(null);
-                      origin.current?.focus();
-                    }
-                  }}
-                  aria-label="Close panel"
-                >
-                  <X />
-                </button>
-              </div>
+              <PanelToolbar title={selectedResource.title} mobile={mobile} foreground={foreground} expanded={expanded === id} pinned={pinned.includes(id)}
+                onBack={() => foreground ? back() : open(id)} onPin={() => pin(id)}
+                onMenu={element => { const rect = element.getBoundingClientRect(); showMenu(id, rect.left + rect.width / 2, rect.bottom, element); }}
+                onBeginMove={() => { setComparison(null); setExpanded(null); }}
+                onMove={point => setPanelPositions(items => ({ ...items, [id]: point }))}
+                onCompare={selectedResource.kind === "collection" ? undefined : () => { setPinned(items => [...new Set([...items, id])]); setCompareWith(id); setQuery(""); open("find"); }}
+                onExpand={() => { if (!foreground) open(id); setExpanded(expanded === id ? null : id); }}
+                onClose={() => {
+                  setPinned(items => items.filter(item => item !== id));
+                  if (comparison?.includes(id)) setComparison(null);
+                  setExpanded(null);
+                  if (id === "find" && compareWith) { setSelected(compareWith); setCompareWith(null); }
+                  else if (foreground) { setSelected(null); origin.current?.focus(); }
+                }} />
               <div
                 ref={foreground ? surface : undefined}
                 className={styles.surfaceBody}
@@ -1770,285 +963,7 @@ export default function SpatialWorld() {
                 }
                 key={selectedResource.id}
               >
-                {!selectedGroup && (
-                  <small className={styles.eyebrow}>
-                    {selectedResource.status.label}
-                  </small>
-                )}
-                <h1 tabIndex={-1}>
-                  {id === "find" && compareWith
-                    ? "Choose a comparison"
-                    : selectedResource.title}
-                </h1>
-                {id === "find" && compareWith && (
-                  <p className={styles.comparePrompt}>
-                    Beside {resourceMap.get(compareWith)?.title}{" "}
-                    <button
-                      onClick={() => {
-                        setSelected(compareWith);
-                        setCompareWith(null);
-                      }}
-                    >
-                      Cancel
-                    </button>
-                  </p>
-                )}
-                {!selectedGroup &&
-                  definitionFor(selectedResource.kind).template ===
-                    "instrument" && (
-                    <div
-                      className={styles.connectionInstrument}
-                      data-tone={selectedResource.status.tone}
-                    >
-                      <span
-                        className={styles.instrumentBeacon}
-                        aria-hidden="true"
-                      />
-                      <div>
-                        <small>
-                          {selectedResource.status.dimension === "runtime"
-                            ? "Registration"
-                            : selectedResource.status.dimension}
-                        </small>
-                        <strong>
-                          {selectedResource.stale ? "Last known · " : ""}
-                          {selectedResource.status.label}
-                        </strong>
-                      </div>
-                      {selectedResource.actions.some(
-                        (action) => !action.disabledReason,
-                      ) && (
-                        <span>
-                          {
-                            selectedResource.actions.filter(
-                              (action) => !action.disabledReason,
-                            ).length
-                          }{" "}
-                          available actions
-                        </span>
-                      )}
-                    </div>
-                  )}
-                {selectedResource.stale && (
-                  <p role="status">
-                    Last known state · source unavailable.{" "}
-                    <button onClick={live.refresh}>Retry</button>
-                  </p>
-                )}
-                {!!selectedResource.actions.length && (
-                  <div className={styles.resourceActions}>
-                    {selectedResource.actions.map((action) => (
-                      <button
-                        key={action.id}
-                        disabled={
-                          !!action.disabledReason ||
-                          selectedResource.stale ||
-                          operation[id]?.busy
-                        }
-                        title={action.disabledReason}
-                        onClick={() => void runAction(selectedResource, action)}
-                      >
-                        {action.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {operation[id] && (
-                  <p role={operation[id].failed ? "alert" : "status"}>
-                    {operation[id].message}
-                  </p>
-                )}
-                {id === "find" && (
-                  <>
-                    <input
-                      className={styles.findInput}
-                      aria-label="Find objects"
-                      placeholder="Conversation, channel, service…"
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                    />
-                    {!searchResults.length && (
-                      <p role="status">
-                        No matching objects. Try a channel name or conversation
-                        date.
-                      </p>
-                    )}
-                    <div className={styles.related}>
-                      {searchResults.map((resource) => (
-                        <button
-                          key={resource.id}
-                          onClick={() => open(resource.id)}
-                        >
-                          <span>
-                            <strong>{resource.title}</strong>
-                            <small>
-                              {resource.stale
-                                ? "Last known state"
-                                : resource.status.label}
-                            </small>
-                          </span>
-                          <span>↗</span>
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-                {selectedResource.id === "voice" ? (
-                  <>
-                    <div
-                      className={styles.thread}
-                      role="log"
-                      aria-label="Conversation transcript"
-                    >
-                      {!voice.messages.length && (
-                        <p>
-                          Your words, spoken replies and agent progress appear
-                          here.
-                        </p>
-                      )}
-                      {voice.messages.map((message, index) => (
-                        <article key={index} data-role={message.role}>
-                          <small>
-                            {message.role === "Progress"
-                              ? "AGENT PROGRESS"
-                              : message.role}
-                          </small>
-                          <p>{message.text}</p>
-                        </article>
-                      ))}
-                    </div>
-                  </>
-                ) : !selectedGroup ? (
-                  <p>{selectedResource.summary}</p>
-                ) : null}
-                {id === "voice-context" && (
-                  <div className={styles.contextExplanation}>
-                    <p>
-                      {voice.usage
-                        ? "These are the input and output tokens reported for the latest response. They are not the current context size or a running total."
-                        : voice.active
-                          ? "Usage will appear when the voice backend reports it after a response."
-                          : "Start a voice conversation to receive response usage."}
-                    </p>
-                    <p>History retention and compaction use the speech backend’s defaults.</p>
-                  </div>
-                )}
-                {selectedResource.facts && (
-                  <details
-                    className={styles.metadata}
-                    open={selectedResource.kind !== "session"}
-                  >
-                    <summary>
-                      {selectedResource.kind === "session"
-                        ? "Session information"
-                        : id === "voice-context"
-                          ? "Reported token usage"
-                          : "Connection and details"}
-                    </summary>
-                    <dl className={styles.facts}>
-                      {selectedResource.facts.map((fact) => (
-                        <div key={fact.label}>
-                          <dt>{fact.label}</dt>
-                          <dd>{fact.value}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </details>
-                )}
-                {selectedResource.transcriptPath && (
-                  <SavedTranscript path={selectedResource.transcriptPath} />
-                )}
-                {(selectedResource.kind === "memory-index" ||
-                  selectedResource.id === "knowledge") && <MemorySearch />}
-                {selectedResource.id.startsWith("activity:") && (
-                  <div className={styles.execution}>
-                    <ol
-                      className={styles.executionSteps}
-                      aria-label="Execution state"
-                    >
-                      <li data-reached="true">Started</li>
-                      <li
-                        data-reached={
-                          selectedResource.status.value === "running"
-                        }
-                      >
-                        {voice.active ? "Running" : "Last observed"}
-                      </li>
-                      <li
-                        data-reached={
-                          selectedResource.status.value === "completed" ||
-                          selectedResource.status.value === "failed"
-                        }
-                      >
-                        {selectedResource.status.value === "failed"
-                          ? "Failed"
-                          : "Completed"}
-                      </li>
-                    </ol>
-                    <span>{selectedResource.status.label}</span>
-                    <p>
-                      {selectedResource.status.value === "running"
-                        ? voice.active
-                          ? "Work is in progress. Stopping speech does not cancel this work."
-                          : "The call ended while this work was running. Its current state is unknown."
-                        : selectedResource.status.value === "failed"
-                          ? "The operation reported a failure. Open its conversation for the available explanation."
-                          : "The operation reported completion. Open its conversation for the available response."}
-                    </p>
-                  </div>
-                )}
-                {!!related.length && (
-                  <div
-                    className={`${styles.related} ${selectedGroup ? styles.collectionList : ""}`}
-                  >
-                    {!selectedGroup && <small>Related</small>}
-                    {related.map((link, index) => {
-                      const target = resourceMap.get(link.resourceId);
-                      return (
-                        target && (
-                          <button
-                            className={
-                              styles[definitionFor(target.kind).family]
-                            }
-                            data-tone={target.status.tone}
-                            key={`${link.resourceId}:${index}`}
-                            onClick={() => open(target.id)}
-                          >
-                            {selectedGroup && (
-                              <i
-                                className={styles.nodeGlyph}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span>
-                              <strong>{target.title}</strong>
-                              <small>
-                                {selectedGroup
-                                  ? `${target.stale ? "Last known · " : ""}${target.status.label}`
-                                  : `${link.label} · ${target.status.label}`}
-                              </small>
-                            </span>
-                            <span>↗</span>
-                          </button>
-                        )
-                      );
-                    })}
-                  </div>
-                )}
-                {selectedGroup && !related.length && (
-                  <p className={styles.empty}>
-                    Nothing here yet.{" "}
-                    {selectedGroup.id === "work"
-                      ? "Ask Vargos to use a tool or investigate something; activity will appear as it happens."
-                      : "Connected resources appear here when available."}
-                  </p>
-                )}
-                {selectedResource.kind === "service" && (
-                  <p className={styles.empty}>
-                    Loaded state reports registration in the runtime. It does
-                    not measure service health.
-                  </p>
-                )}
+                <PanelContent selectedResource={selectedResource} selectedGroup={selectedGroup} compareWith={compareWith} setSelected={setSelected} setCompareWith={setCompareWith} resourceMap={resourceMap} query={query} setQuery={setQuery} searchResults={searchResults} notebook={notebook} voice={voice} related={related} open={open} operation={operation} runAction={runAction} refresh={live.refresh} />
               </div>
             </section>
           );

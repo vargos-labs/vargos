@@ -61,6 +61,31 @@ function outputEvents(received: Record<string, unknown>[]) {
 }
 
 describe('native voice bridge', () => {
+  it('queues typed answers until pending function outputs have been acknowledged', async () => {
+    const { client, backend, received, events } = await setup(undefined, false);
+    backend.send(JSON.stringify({ type: 'response.created' }));
+    backend.send(JSON.stringify({ type: 'response.function_call_arguments.done', call_id: 'form-tool', name: 'workspace-control', arguments: '{"action":"find"}' }));
+    await vi.waitFor(() => expect(events.some(event => event.type === 'voice.workspace.command')).toBe(true));
+    client.send(JSON.stringify({ type: 'voice.input', id: 'answer-1', text: 'Form response: Choose a channel\nTelegram' }));
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'voice.input.result', id: 'answer-1' }));
+    backend.send(JSON.stringify({ type: 'response.done' }));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(received.some(event => event.type === 'response.create')).toBe(false);
+    expect(outputEvents(received).some(item => item.type === 'message')).toBe(false);
+    client.send(JSON.stringify({ type: 'voice.workspace.result', callId: 'form-tool', result: '{}' }));
+    await vi.waitFor(() => expect(outputEvents(received).some(item => item.type === 'function_call_output')).toBe(true));
+    backend.send(JSON.stringify({ type: 'conversation.item.created', item: { type: 'function_call_output', call_id: 'form-tool' } }));
+    await vi.waitFor(() => expect(outputEvents(received)).toContainEqual({ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Form response: Choose a channel\nTelegram' }] }));
+    expect(received.filter(event => event.type === 'response.create')).toHaveLength(1);
+  });
+
+  it('rejects invalid typed input without passing it upstream', async () => {
+    const { client, received, events } = await setup();
+    client.send(JSON.stringify({ type: 'voice.input', id: 'invalid', text: 'x'.repeat(16001) }));
+    await vi.waitFor(() => expect(events.some(event => event.type === 'voice.input.result' && event.error)).toBe(true));
+    expect(outputEvents(received)).toHaveLength(0);
+  });
+
   it('retries profile loading after a failed initialization', async () => {
     const { client, browser, received, bus } = await setup();
     const closed = once(client, 'close');

@@ -1,5 +1,5 @@
 import { wsUrl } from './use-vargos-socket';
-import { workspaceCommandSchema, type WorkspaceCommand } from '@vargos/lib/voice';
+import { workspaceCommandSchema, voiceInputSchema, type WorkspaceCommand } from '@vargos/lib/voice';
 import { voiceModelSchema, type VoiceModelInfo, type VoiceActivity } from "@vargos/lib/voice";
 
 /** Usage of the latest response, not the current context occupancy or a session total. */
@@ -24,6 +24,8 @@ export interface VoiceCallbacks {
 
 /** Browser-owned audio resources. stop() also handles partial/aborted startup. */
 export class VoiceClient {
+  private inputSequence = 0;
+  private inputs = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; text: string }>();
   private socket: WebSocket | null = null;
   private context: AudioContext | null = null;
   private stream: MediaStream | null = null;
@@ -148,6 +150,8 @@ export class VoiceClient {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
+    for (const input of this.inputs.values()) { clearTimeout(input.timer); input.reject(new Error('Voice disconnected before delivery was confirmed.')); }
+    this.inputs.clear();
     clearTimeout(this.timer);
     this.ready = false;
     this.socket?.close();
@@ -162,6 +166,20 @@ export class VoiceClient {
     this.callbacks.closed();
   }
 
+  submitText(text: string): Promise<void> {
+    if (!this.ready || this.socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Connect voice before submitting.'));
+    const event = voiceInputSchema.safeParse({ type: 'voice.input', id: `input-${++this.inputSequence}`, text });
+    if (!event.success) return Promise.reject(new Error('Input is empty or too long.'));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.inputs.delete(event.data.id);
+        reject(new Error('Delivery was not confirmed. Check the conversation before retrying.'));
+      }, 10000);
+      this.inputs.set(event.data.id, { resolve, reject, timer, text: event.data.text });
+      this.send(event.data);
+    });
+  }
+
   private fail(message: string): void { this.callbacks.error(message); this.stop(); }
   private send(event: unknown): void {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(event));
@@ -169,7 +187,14 @@ export class VoiceClient {
 
   private event(event: Record<string, unknown>): void {
     const type = event.type;
-    if (type === 'voice.workspace.command' && typeof event.callId === 'string') {
+    if (type === 'voice.input.result' && typeof event.id === 'string') {
+      const input = this.inputs.get(event.id);
+      if (!input) return;
+      clearTimeout(input.timer);
+      this.inputs.delete(event.id);
+      if (typeof event.error === 'string') input.reject(new Error(event.error));
+      else { this.callbacks.transcript('You', input.text); input.resolve(); }
+    } else if (type === 'voice.workspace.command'  && typeof event.callId === 'string') {
       const parsed = workspaceCommandSchema.safeParse(event.command);
       let result: unknown;
       try { result = parsed.success && this.callbacks.workspace ? this.callbacks.workspace(parsed.data) : { error: 'Workspace control is unavailable.' }; }

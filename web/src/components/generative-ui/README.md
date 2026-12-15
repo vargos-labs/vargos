@@ -1,0 +1,9 @@
+# Workspace UI registry
+
+`views/*.tsx` is the renderer registry. Each file default-exports a component taking `ViewProps`; its filename is its view name. `generate.mjs` discovers these files at build/dev startup and generates `registry.ts`. Add a resource view here, rebuild/restart, and it becomes discoverable through workspace `find` without editing the V2 page. This is build-time discovery, not runtime code loading.
+
+`text`, `list`, `facts`, `table`, `metrics`, `progress`, `timeline`, `code`, `disclosure`, `callout`, `links`, and `bars` render generated snapshots. `checklist` is locally interactive; its changes are not saved or sent to the agent. `resource` (and additional resource views) receives a resource ID, resolves current data from the existing workspace inventory, and uses `ResourceActions` with the existing action runner. Channel/runtime behavior stays in the canonical resource adapters and BUS. Never accept generated method names or parameters as executable controls.
+
+Custom resource views export `const resourceView = true` so discovery distinguishes them from data blocks. They can compose existing components using `resources`, `operations`, and `runAction`; resource blocks support `view: "filename"`. New data payload types require updating the shared validation schema in `lib/voice.ts`. Views are stacked vertically in the notebook and share its scrolling and mobile layout.
+
+`form` reuses the web Input, Textarea and Button components. Text, multiline, number, select and checkbox fields submit an acknowledged user message through the existing voice socket. Submission waits behind active speech/tool output; it does not call a generated method or endpoint. Answers appear in the conversation, so these forms are not for secrets. The agent must await the later user answer, not treat presentation as completion.
