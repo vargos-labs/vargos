@@ -45,6 +45,9 @@ def main():
     env.setdefault("OMP_NUM_THREADS", "4")
     env.setdefault("OPENBLAS_NUM_THREADS", "4")
     pipeline = yaml.safe_load((root / "pipeline.yaml").read_text())
+    threshold = voice.get("vad", {}).get("threshold")
+    if threshold is not None:
+        pipeline["blocks"]["vad"]["settings"]["thresh"] = threshold
     stt = voice["stt"]
     pipeline["blocks"]["stt"]["settings"].update({
         "openai_stt_base_url": stt["baseUrl"],

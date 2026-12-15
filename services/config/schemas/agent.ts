@@ -111,6 +111,9 @@ export type PiAgentSettings = z.infer<typeof PiAgentSettingsSchema>;
 
 /** Speech pipeline settings stored alongside agent settings, never API keys. */
 export const VoiceSettingsSchema = z.object({
+  vad: z.object({
+    threshold: z.number().min(0).max(1).optional().describe('Speech-confidence threshold; higher values require greater confidence. Omit to use the speech backend default.'),
+  }).strict().optional(),
   enabled: z.boolean().default(false),
   provider: z.string().min(1),
   model: z.string().min(1),
