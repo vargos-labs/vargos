@@ -2,10 +2,21 @@
 
 All notable changes to Vargos will be documented in this file.
 
-## [Unreleased]
+## [3.6.0] - 2026-12-15
+
+### Added
+- Workspace documents render in the V2 console: the `present` action composes a typed document from real tool results, drawn through the generative-ui registry generated from `views/*.tsx`.
+- Speech confidence is configurable through `voice.vad.threshold`, applied to the speech pipeline at launch.
 
 ### Changed
 - Bundled skill templates trimmed to the cross-cutting three (`skill-creator`, `using-agent-skills`, `token-capture`); project-flavoured skills now live repo-local in `<cwd>/skills/`. Retired bundled skills are pruned from existing installs by migration `004-prune-bundled-skills`.
+- The V2 workspace page is split into focused components, and the workspace `find` action paginates via `offset`.
+
+### Fixed
+- Truncated runs no longer reply with silence: a `length` stop that produced no text recovers the report the turn did produce, or fails the run, and an empty response always notifies the chat.
+- CLI RPC calls settle when the daemon closes the connection instead of draining the event loop and exiting with code 13.
+
+[3.6.0]: https://github.com/vargos-labs/vargos/releases/tag/v3.6.0
 
 ## [3.5.0] - 2026-11-17
 
