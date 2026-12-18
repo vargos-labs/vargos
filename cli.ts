@@ -148,14 +148,14 @@ async function printConfig(): Promise<void> {
 
 // ── Built-in commands ────────────────────────────────────────────────────────────
 
-async function runBuiltin(cmd: string): Promise<boolean> {
+async function runBuiltin(cmd: string): Promise<number> {
   switch (cmd) {
-    case '--version': case '-v': console.log(VERSION); return true;
-    case '--help': case '-h': usage(); return true;
+    case '--version': case '-v': console.log(VERSION); return 0;
+    case '--help': case '-h': usage(); return 0;
     case 'setup': {
       const { runSetup } = await import('./cli/ready.js');
       await runSetup({ interactive: !!process.stdout.isTTY });
-      return true;
+      return 0;
     }
     case 'start': {
       // Only run the guided journey when the install genuinely isn't ready
@@ -168,41 +168,45 @@ async function runBuiltin(cmd: string): Promise<boolean> {
       }
       await import('./index.js');
       await new Promise(() => {}); // TCP server keeps the loop alive
-      return true;
+      return 0;
     }
     case 'config': {
       const sub = process.argv[3];
-      if (sub === 'show' || sub === 'get') { await printConfig(); return true; }
+      if (sub === 'show' || sub === 'get') { await printConfig(); return 0; }
       if (!process.stdout.isTTY) {
         console.error('  "vargos config" is interactive — run it in a terminal.\n  For output: vargos config show');
-        return false;
+        return 1;
       }
       const { configMenu } = await import('./cli/config-menu.js');
       await configMenu();
-      return true;
+      return 0;
     }
     case 'sync': {
       const p = await import('@clack/prompts');
       const { collectTemplateConflicts, overrideTemplates } = await import('./lib/templates.js');
       const conflicts = await collectTemplateConflicts();
-      if (conflicts.length === 0) { p.log.success('Templates are up to date.'); return true; }
+      if (conflicts.length === 0) { p.log.success('Templates are up to date.'); return 0; }
       const selected = await p.multiselect({
         message: 'These bundled templates changed. Select which to overwrite:',
         options: conflicts.map(c => ({ value: c.rel, label: c.rel })),
         required: false,
       });
-      if (p.isCancel(selected)) { p.cancel('Cancelled.'); return true; }
+      if (p.isCancel(selected)) { p.cancel('Cancelled.'); return 0; }
       const chosen = conflicts.filter(c => (selected as string[]).includes(c.rel));
       await overrideTemplates(chosen);
       p.log.success(chosen.length ? `Updated ${chosen.length} file(s).` : 'Nothing selected.');
-      return true;
+      return 0;
     }
     case 'chat': {
-      await import('./cli/chat.js').then(m => m.chat());
-      return true;
+      // Forward the tail verbatim so pi's own flags reach pi, and `vargos chat --help`
+      // shows pi's help rather than vargos's usage.
+      const at = argv.indexOf('chat');
+      const { chat } = await import('./cli/chat.js');
+      // pi's exit code is the command's exit code.
+      return await chat(at === -1 ? [] : argv.slice(at + 1));
     }
     default:
-      return false;
+      return 1;
   }
 }
 
@@ -332,8 +336,7 @@ async function main(): Promise<void> {
   }
 
   if (parsed.reserved) {
-    const handled = await runBuiltin(parsed.service);
-    process.exit(handled ? 0 : 1);
+    process.exit(await runBuiltin(parsed.service));
   }
 
   // `channel pair` is a CLI-local interactive action (QR), not a registry/daemon method.
