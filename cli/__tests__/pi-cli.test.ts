@@ -19,12 +19,14 @@ describe('resolvePiCli', () => {
     mkdirSync(nested, { recursive: true });
     mkdirSync(dist, { recursive: true });
     writeFileSync(path.join(dist, 'cli.js'), '// pi');
-    expect(resolvePiCli(nested)).toBe(path.join(dist, 'cli.js'));
+    // A bundled cli.js is a node script, so it runs under node with the path as an argument.
+    expect(resolvePiCli(nested)).toEqual({ bin: process.execPath, args: [path.join(dist, 'cli.js')] });
   });
 
   it('falls back to `pi` on PATH when not found', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'vargos-pi-cli-'));
     tmpDirs.push(root);
-    expect(resolvePiCli(root)).toBe('pi');
+    // The PATH fallback is an executable, not a script to hand to node.
+    expect(resolvePiCli(root)).toEqual({ bin: 'pi', args: [] });
   });
 });
