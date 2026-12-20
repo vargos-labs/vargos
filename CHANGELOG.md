@@ -2,6 +2,17 @@
 
 All notable changes to Vargos will be documented in this file.
 
+## [3.7.0] - 2026-12-19
+
+### Added
+- `vargos chat` forwards its arguments to the bundled pi CLI, so pi's own flags and subcommands work: `--model`, `--thinking`, `-p`, `--no-skills`, `--mode json`, `vargos chat config`. A caller-supplied `--session-dir` wins over the default.
+
+### Fixed
+- `vargos chat` exits with pi's exit code instead of surfacing a raw `ChildProcess` stack trace on failure.
+- Resolving the pi CLI no longer runs the PATH fallback as `node pi`, which resolved a file named `pi` rather than the executable.
+
+[3.7.0]: https://github.com/vargos-labs/vargos/releases/tag/v3.7.0
+
 ## [3.6.0] - 2026-12-15
 
 ### Added
